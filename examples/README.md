@@ -1,4 +1,4 @@
-# Qutai 教程
+# Qutai 入门教程
 
 先在项目根目录执行 `python -m pip install -e .`，再在 PyCharm 中用同一个 Python 环境打开 Notebook，**将 Notebook 工作目录设为项目根目录**。数据导入统一使用 `from examples.data.data import ...`，无需每本重复修改 sys.path。
 
