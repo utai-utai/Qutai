@@ -5,11 +5,18 @@ import hashlib
 import os
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+
+from .cuda_blas import Blas
 
 
 _runtime = None
 _runtime_lock = threading.Lock()
+
+
+class CUDAOutOfMemory(RuntimeError):
+    """释放闲置缓存后仍无法分配显存。"""
 
 
 def _toolkit_roots() -> list[Path]:
@@ -93,6 +100,9 @@ class Runtime:
         self.peak_allocated_bytes = self.peak_reserved_bytes = 0
         self.cache_limit_bytes = 1 << 30
         self.tensor_core_launches = 0
+        self.blas_launches = 0
+        self._blas_checked = False
+        self._blas = None
         self.debug_sync = os.environ.get("QUTAI_CUDA_SYNC") == "1"
         self._modules = {}
         self._functions = {}
@@ -181,6 +191,16 @@ class Runtime:
             raise RuntimeError("CUDA 运行时已关闭")
         self._check(self._set_current(self._context), "设置当前线程上下文")
 
+    @contextmanager
+    def blas_handle(self):
+        # 首次大矩阵乘才加载；同一运行时的调用与关闭共用锁和上下文。
+        with self._lock:
+            self._current()
+            if not self._blas_checked:
+                self._blas = Blas.open(_toolkit_roots())
+                self._blas_checked = True
+            yield self._blas
+
     def allocate(self, nbytes: int) -> int:
         if nbytes < 0: raise ValueError("显存字节数不能为负数")
         if not nbytes: return 0
@@ -197,6 +217,8 @@ class Runtime:
                 if status == 2:  # CUDA_ERROR_OUT_OF_MEMORY：先释放闲置缓存再重试。
                     self.empty_cache()
                     status = self._malloc(ctypes.byref(value), capacity)
+                    if status == 2:
+                        raise CUDAOutOfMemory(f"CUDA 可用显存不足，无法分配 {capacity} 字节")
                 self._check(status, "分配显存")
                 pointer = value.value
                 self._blocks[pointer] = capacity
@@ -336,6 +358,9 @@ class Runtime:
             if self._context.value:
                 self._set_current(self._context)
                 self._sync()
+                if self._blas is not None:
+                    self._blas.close()
+                    self._blas = None
                 for pointer in self._blocks:
                     self._free(pointer)
                 for module in self._modules.values():

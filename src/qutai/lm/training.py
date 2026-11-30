@@ -2,7 +2,7 @@ from math import cos, isfinite, pi
 from sys import float_info
 
 from ..nn.optimizers import clip_grad_norm
-from .precision import autocast
+from .precision import autocast, training_precision
 
 
 def cosine_learning_rate(
@@ -55,9 +55,9 @@ def train_step(
     gradient_accumulation: int = 1,
     max_grad_norm: float | None = 1.0,
     chunk_size: int = 128,
-    precision: str | None = None,
+    precision: str | None = "auto",
 ) -> dict:
-    """完成一次优化器更新；标签保持未 shift，跨微批按有效 token 数加权。"""
+    """跨微批按有效 token 数加权更新。支持的 CUDA 设备默认启用 BF16，None 使用原精度。"""
     if gradient_accumulation < 1:
         raise ValueError("梯度累积次数必须为正数")
     batches = iter(batches)
@@ -69,6 +69,7 @@ def train_step(
         (count / supervised if supervised else total / tokens)
         for total, count in counts
     ]
+    precision = training_precision(model, precision)
     optimizer.zero_grad()
     losses, lm_losses, auxiliary_losses = [], [], []
     with autocast(precision is not None, dtype=precision or "bfloat16"):
@@ -124,7 +125,7 @@ def train(
     gradient_accumulation: int = 1,
     max_grad_norm: float | None = 1.0,
     chunk_size: int = 128,
-    precision: str | None = None,
+    precision: str | None = "auto",
 ):
     """逐步产生小的 metrics 字典；调用方可在 yield 后保存 checkpoint 或记录日志。"""
     if steps < 0 or start_step < 0 or tokens_seen < 0:

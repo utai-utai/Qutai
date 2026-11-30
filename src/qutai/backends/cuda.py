@@ -11,7 +11,7 @@ from .precision import matmul_precision
 
 from ..core.shape import broadcast_shape, normalize_axis, strides, transpose_axes
 from .storage import Storage
-from .cuda_runtime import get_runtime
+from .cuda_runtime import CUDAOutOfMemory, get_runtime
 
 
 _TYPES = {"float32": ("f", 4), "float64": ("d", 8), "complex64": ("f", 8), "complex128": ("d", 16), "int64": ("q", 8), "bfloat16": ("H", 2)}
@@ -302,6 +302,29 @@ def normal(size, mean=0.0, std=1.0, *, seed=None, dtype="float32"):
     return result
 
 
+def _blas_gemm(runtime, left, right, result, rows, inner, cols, transpose_left, transpose_right, accumulate, mixed):
+    with runtime.blas_handle() as blas:
+        if blas is None:
+            return False
+        # 原生内核可在寄存器中转换精度，临时 BF16 副本放不下时仍可继续。
+        try:
+            if mixed and left.dtype != "bfloat16":
+                left = from_storage(left, dtype="bfloat16")
+            if mixed and right.dtype != "bfloat16":
+                right = from_storage(right, dtype="bfloat16")
+        except CUDAOutOfMemory:
+            return False
+        if not blas.gemm(left, right, result, rows, inner, cols, transpose_left, transpose_right, accumulate):
+            return False
+        runtime.blas_launches += 1
+        runtime.launches += 1
+        if mixed:
+            runtime.tensor_core_launches += 1
+        if runtime.debug_sync:
+            runtime.synchronize()
+        return True
+
+
 def gemm(left, right, rows, inner, cols, *, batch=1, transpose_left=False, transpose_right=False, left_stride=None, right_stride=None, out_dtype=None, out=None, accumulate=False):
     """矩阵乘法；BF16 输入使用 FP32 累加，out 可直接承接或累加结果。"""
     if not isinstance(left, CUDAStorage) or not isinstance(right, CUDAStorage):
@@ -339,6 +362,13 @@ def gemm(left, right, rows, inner, cols, *, batch=1, transpose_left=False, trans
     runtime = get_runtime()
     if mixed and runtime.compute_capability < (8, 0):
         raise RuntimeError("BF16 Tensor Core 需要 SM80 或更新设备")
+    # GEMM Ex 使用 32 位维度。小矩阵、跨批步幅及 FP64 沿用原生内核。
+    if (batch == 1 and not double and (mixed or dtype == "float32")
+            and min(rows, inner, cols) >= 64 and max(rows, inner, cols) <= 2**31 - 1
+            and rows * inner * cols >= 128**3
+            and _blas_gemm(runtime, left, right, result, rows, inner, cols,
+                           transpose_left, transpose_right, accumulate, mixed)):
+        return result
     options = ["-DREAL=" + ("double" if double else "float")]
     for macro, value in (("A_BF16", left.dtype), ("B_BF16", right.dtype), ("OUT_BF16", dtype)):
         if value == "bfloat16":
