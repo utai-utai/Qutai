@@ -1,3 +1,4 @@
+import builtins
 from array import array
 from collections.abc import Iterable
 from ctypes import c_uint64, c_longlong, c_float, c_double
@@ -453,18 +454,28 @@ def cross_entropy_backward(gradient, scores, shape, labels):
 
 
 def global_norm(values):
-    if not values: return 0.0
-    norms = []
-    for data in values:
-        if data.dtype not in ("float32", "float64", "bfloat16"): raise ValueError("梯度范数只支持实数浮点存储")
-        blocks = min(4096, max(1, (data.size + 1023) // 1024))
-        output = CUDAStorage(blocks, "float64")
-        _launch("norm_blocks", blocks * 256, _p(data), _p(output), _i(data.size), dtype=data.dtype)
-        norms.append(output)
-    combined = concatenate(tuple(norms), tuple((value.size,) for value in norms))
-    result = CUDAStorage(1, "float64")
-    _launch("tensor_norm", 1, _p(combined), _p(result), _i(combined.size), dtype="float64")
-    return result.tolist()[0]
+    values = tuple(values)
+    if any(v.dtype not in ("float32", "float64", "bfloat16") for v in values):
+        raise ValueError("梯度范数只支持实数浮点存储")
+    counts = [min(4096, (v.size + 1023) // 1024) for v in values]
+    total = builtins.sum(counts)
+    if total == 0:
+        return 0.0
+
+    # 各梯度直接写入同一块缓冲区，避免为每个张量分配、拼接中间结果。
+    partials = CUDAStorage(total, "float64")
+    offset = 0
+    for data, blocks in zip(values, counts):
+        kernel = "norm_blocks" if data.dtype == "float64" else "norm_blocks_f32"
+        destination = c_uint64(partials.ptr + offset * 8)
+        _launch(kernel, blocks * 256, _p(data), destination, _i(data.size), dtype=data.dtype)
+        offset += blocks
+    while partials.size > 1:
+        blocks = (partials.size + 1023) // 1024
+        merged = CUDAStorage(blocks, "float64")
+        _launch("norm_blocks", blocks * 256, _p(partials), _p(merged), _i(partials.size), dtype="float64")
+        partials = merged
+    return partials.tolist()[0]
 
 
 def sgd_step(values, gradient, velocity, *, learning_rate, momentum, weight_decay):

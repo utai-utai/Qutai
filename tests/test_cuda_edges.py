@@ -121,6 +121,40 @@ class CUDAEdgeTests(unittest.TestCase):
             self.assertTrue(isfinite(actual))
             self.assertAlmostEqual(actual / expected, 1, places=6)
 
+    def test_global_norm_mixed_types_empty_inputs_and_multiple_reduction_levels(self):
+        data = [cuda.full(1024 * 1024 + 1, 3.0, dtype="float32"),
+                cuda.storage([], dtype="float64"), cuda.storage([4, -4], dtype="bfloat16"),
+                cuda.storage([12], dtype="float64")]
+        expected = hypot(3 * (1024 * 1024 + 1) ** 0.5, 4, 4, 12)
+        self.assertAlmostEqual(cuda.global_norm(data) / expected, 1.0, places=12)
+        self.assertEqual(cuda.global_norm([data[1]]), 0.0)
+        for dtype, value in (("float32", 1e-40), ("bfloat16", 1e-37), ("float64", 1e-310)):
+            small = cuda.storage([value, -value], dtype=dtype)
+            self.assertAlmostEqual(cuda.global_norm([small]) / hypot(*small.tolist()), 1.0, places=10)
+
+    def test_cuda_clip_scales_mixed_gradients_in_place(self):
+        params = []
+        for value, dtype in ((3.0, "bfloat16"), (4.0, "float32"), (12.0, "float64")):
+            param = Tensor([0.0], device="cuda", dtype=dtype, requires_grad=True)
+            param.grad = Tensor([value], device="cuda", dtype=dtype)
+            params.append(param)
+        gradients = [p.grad for p in params]
+        self.assertEqual(nn.clip_grad_norm(params, max_norm=6.5), 13.0)
+        self.assertEqual([g.item() for g in gradients], [1.5, 2.0, 6.0])
+        for param, grad in zip(params, gradients):
+            self.assertIs(param.grad, grad)
+
+    def test_cuda_clip_rejects_nonfinite_before_scaling_any_gradient(self):
+        for dtype in ("float32", "float64", "bfloat16"):
+            for invalid in (float("nan"), float("inf")):
+                good = Tensor([0.0], device="cuda", dtype="float32", requires_grad=True)
+                bad = Tensor([0.0] * 1025, device="cuda", dtype=dtype, requires_grad=True)
+                good.grad = Tensor([3.0], device="cuda", dtype="float32")
+                bad.grad = Tensor([0.0] * 1024 + [invalid], device="cuda", dtype=dtype)
+                with self.assertRaisesRegex(ValueError, "非有限"):
+                    nn.clip_grad_norm([good, bad], max_norm=1.0)
+                self.assertEqual(good.grad.item(), 3.0)
+
     def test_temporary_storage_is_reclaimed(self):
         runtime = cuda.get_runtime()
         gc.collect()

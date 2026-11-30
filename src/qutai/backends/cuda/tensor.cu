@@ -78,6 +78,7 @@ extern "C" __global__ void cross_entropy_backward(T* p,const T* g,const I* label
     I n=rows*columns; IDX; p[i]=((R)p[i]-(i%columns==labels[i/columns]?1:0))*(R)g[0]/rows;
 }
 __device__ void norm_merge(double& scale,double& sum,double other,double other_sum) {
+    if(!isfinite(other)) { scale=other; sum=1.0; return; }
     if(other==0) return;
     if(scale<other) { double r=scale/other; sum=other_sum+sum*r*r; scale=other; }
     else { double r=other/scale; sum+=other_sum*r*r; }
@@ -90,13 +91,25 @@ extern "C" __global__ void norm_blocks(const T* a,double* out,I n) {
     for(int d=128;d;d/=2) {if(t<d) norm_merge(scales[t],sums[t],scales[t+d],sums[t+d]); __syncthreads();}
     if(t==0) out[blockIdx.x]=scales[0]*sqrt(sums[0]);
 }
-extern "C" __global__ void tensor_norm(const T* a,double* out,I n) {
-    __shared__ double scales[256], sums[256];
-    int t=threadIdx.x; double scale=0,sum=0;
-    for(I j=t;j<n;j+=256) norm_merge(scale,sum,fabs((double)a[j]),1.0);
-    scales[t]=scale; sums[t]=sum; __syncthreads();
-    for(int d=128;d;d/=2) {if(t<d) norm_merge(scales[t],sums[t],scales[t+d],sums[t+d]); __syncthreads();}
-    if(t==0) out[0]=scales[0]*sqrt(sums[0]);
+// FP32 和 BF16 的平方及其总和都在 FP64 的指数范围内，可以省掉逐元素缩放和除法。
+extern "C" __global__ void norm_blocks_f32(const T* data, double* out, I n) {
+    __shared__ double warp_sums[8];
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    double sum = 0.0;
+    for (I i = (I)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (I)gridDim.x * blockDim.x) {
+        double x = (double)data[i];
+        sum += x * x;
+    }
+    for (int shift = 16; shift; shift /= 2)
+        sum += __shfl_down_sync(0xffffffff, sum, shift);
+    if (lane == 0) warp_sums[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        sum = lane < 8 ? warp_sums[lane] : 0.0;
+        for (int shift = 16; shift; shift /= 2)
+            sum += __shfl_down_sync(0xffffffff, sum, shift);
+        if (lane == 0) out[blockIdx.x] = sqrt(sum);
+    }
 }
 extern "C" __global__ void adamw(const T* a,const T* g,const T* m,const T* v,T* out,T* nm,T* nv,I n,R lr,R b1,R b2,R c1,R c2,R eps,R decay) {
     IDX; R x=(R)g[i], mi=b1*(R)m[i]+(1-b1)*x, vi=b2*(R)v[i]+(1-b2)*x*x; nm[i]=mi; nv[i]=vi;
