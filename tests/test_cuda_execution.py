@@ -1,5 +1,6 @@
 import gc
 import math
+from contextlib import nullcontext
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from qutai import Tensor, is_available, nn
 from qutai.backends import cpu, cuda
+from qutai.backends.cuda_runtime import Runtime
 from qutai.lm.precision import autocast
 
 
@@ -42,6 +44,31 @@ class ParameterGroupTests(unittest.TestCase):
 
 @unittest.skipUnless(is_available("cuda"), "需要 CUDA 实卡")
 class CUDAExecutionTests(unittest.TestCase):
+    def test_trim_waits_only_when_needed_and_preserves_queued_copy(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                mode = patch.object(Runtime, "_enable_stream_pool") if fallback else nullcontext()
+                with mode:
+                    rt = Runtime()
+                try:
+                    rt.cache_limit_bytes = 0
+                    payload = bytearray(range(256)) * 4096
+                    source = rt.allocate(len(payload))
+                    target = rt.allocate(len(payload))
+                    rt.upload(source, payload)
+                    rt.copy(target, source, len(payload))
+                    with patch.object(rt, "_sync", wraps=rt._sync) as sync:
+                        rt.free(source)
+                        self.assertEqual(sync.call_count, 0 if rt._stream_pool else 1)
+                        sync.reset_mock()
+                        rt.empty_cache()
+                        sync.assert_called_once_with()
+                    result = bytearray(len(payload))
+                    rt.download(target, result)
+                    self.assertEqual(result, payload)
+                finally:
+                    rt.close()
+
     def test_cache_trims_idle_blocks_and_retries_allocation(self):
         rt = cuda.get_runtime()
         limit = rt.cache_limit_bytes

@@ -157,6 +157,8 @@ class CUDAEdgeTests(unittest.TestCase):
 
     def test_temporary_storage_is_reclaimed(self):
         runtime = cuda.get_runtime()
+        # 广播会缓存形状元数据，前后都清除它，只比较临时张量的生命周期。
+        cuda._metadata.cache_clear()
         gc.collect()
         before = len(runtime._allocations)
         with patch.object(cuda.CUDAStorage, "tolist", side_effect=AssertionError("核心计算不能读取列表")):
@@ -165,6 +167,7 @@ class CUDAEdgeTests(unittest.TestCase):
                 y = x.to(dtype="float64", copy=True)
                 z = (y + 2).square().sum()
                 del x, y, z
+        cuda._metadata.cache_clear()
         gc.collect()
         self.assertEqual(len(runtime._allocations), before)
 

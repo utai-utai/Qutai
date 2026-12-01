@@ -102,6 +102,7 @@ class Runtime:
         self.blas_launches = 0
         self._blas_checked = False
         self._blas = None
+        self._stream_pool = False
         self.debug_sync = os.environ.get("QUTAI_CUDA_SYNC") == "1"
         self._modules = {}
         self._functions = {}
@@ -114,6 +115,7 @@ class Runtime:
             self._check(self._device_get(ctypes.byref(self._device), 0), "选择第一个 GPU")
             self._check(self._retain(ctypes.byref(self._context), self._device), "取得 GPU 上下文")
             self._current()
+            self._enable_stream_pool()
             free, total = ctypes.c_size_t(), ctypes.c_size_t()
             self._check(self._mem_info(ctypes.byref(free), ctypes.byref(total)), "读取显存容量")
             # 小卡或共用显卡时缩小闲置缓存；物理分配失败时仍会清空缓存后重试。
@@ -175,6 +177,23 @@ class Runtime:
         self._log_get = _bind(compiler, "nvrtcGetProgramLog", [pointer, pointer])
         self._binary_size = _bind(compiler, "nvrtcGetCUBINSize", [pointer, ctypes.POINTER(size)])
         self._binary_get = _bind(compiler, "nvrtcGetCUBIN", [pointer, pointer])
+
+    def _enable_stream_pool(self):
+        supported = ctypes.c_int()
+        # 115 是 CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED，旧驱动可能不认识该属性。
+        status = self._device_attribute(ctypes.byref(supported), 115, self._device)
+        if status in (1, 801) or (status == 0 and not supported.value):
+            return
+        self._check(status, "查询流内显存池支持")
+        if not all(hasattr(self._driver, name) for name in ("cuMemAllocAsync", "cuMemFreeAsync")):
+            return
+        ptr, stream = ctypes.c_uint64, ctypes.c_void_p
+        alloc = _bind(self._driver, "cuMemAllocAsync", [ctypes.POINTER(ptr), ctypes.c_size_t, stream])
+        free = _bind(self._driver, "cuMemFreeAsync", [ptr, stream])
+        # 分配、内核、cuBLAS 和释放都在同一默认流，释放排在最后一次使用之后。
+        self._malloc = lambda out, size: alloc(out, size, None)
+        self._free = lambda address: free(address, None)
+        self._stream_pool = True
 
     def _check(self, result, operation, log=""):
         if result:
@@ -248,10 +267,13 @@ class Runtime:
     def empty_cache(self):
         with self._lock:
             self._trim_cache(0)
+            if self._stream_pool:
+                self._check(self._sync(), "等待显存归还")
 
     def _trim_cache(self, target_reserved):
         self._current()
-        self._check(self._sync(), "等待闲置显存释放")
+        if not self._stream_pool:
+            self._check(self._sync(), "等待闲置显存释放")
         # 优先归还大块，保留常用的小块；降到低水位后给下一批释放留出空间。
         for size in sorted(self._available, reverse=True):
             pool = self._available[size]
@@ -380,6 +402,8 @@ class Runtime:
                     self._blas = None
                 for pointer in self._blocks:
                     self._free(pointer)
+                if self._stream_pool:
+                    self._sync()
                 for module in self._modules.values():
                     self._module_unload(module)
                 self._release(self._device)
