@@ -407,13 +407,28 @@ class AppleTests(unittest.TestCase):
         kv_count = batch * time * kv_heads * dim
         inputs = [[rng.uniform(-1, 1) for _ in range(n)] for n in (query_count, kv_count, kv_count, query_count)]
         results = []
-        for backend, lm_backend in ((cpu, cpu_lm), (apple, apple_lm)):
-            q, k, v, gradient = [backend.storage(x, dtype="float32") for x in inputs]
-            output, saved = lm_backend.attention(q, k, v, *dimensions)
-            gradients = lm_backend.attention_backward(gradient, q, k, v, output, saved, *dimensions)
-            results.append([x.tolist() for x in (output, *gradients)])
-        for gpu, reference in zip(results[1], results[0], strict=True):
-            self.assertClose(gpu, reference)
+        for backend, lm_backend, tile in ((cpu, cpu_lm, 256), (apple, apple_lm, 256), (apple, apple_lm, 8)):
+            with patch.object(apple_lm, "_QUERY_TILE", tile):
+                q, k, v, gradient = [backend.storage(x, dtype="float32") for x in inputs]
+                output, saved = lm_backend.attention(q, k, v, *dimensions)
+                gradients = lm_backend.attention_backward(gradient, q, k, v, output, saved, *dimensions)
+                results.append([x.tolist() for x in (output, *gradients)])
+                if time > tile:
+                    self.assertEqual(saved.size, 2 * batch * heads * time)
+        for actual in results[1:]:
+            for gpu, reference in zip(actual, results[0], strict=True):
+                self.assertClose(gpu, reference)
+
+    def test_pending_commands_retain_temporaries_and_flush_before_host_access(self):
+        result = apple.storage([1.0, 2.0])
+        for _ in range(25):
+            result = apple.add(result, apple.storage([1.0, 2.0]))
+        replacement = apple.storage([9.0]).read_bytes(0, 4)
+        result = apple.scale(result, 2)
+        result.write_bytes(4, replacement)
+        copied = result.copy()
+        del result
+        self.assertEqual(copied.tolist(), [52.0, 9.0])
 
     def test_decoder_mps_gemm_odd_shapes_transposition_and_accumulation(self):
         rows, inner, cols = 19, 23, 17

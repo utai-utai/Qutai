@@ -236,3 +236,51 @@ kernel void lm_head_rows(device const float *source [[buffer(0)]], device float 
     if (p[4]) out[index] += source[i];
     else out[i] = source[index];
 }
+
+inline uint lm_tile_offset(uint i, constant uint *p) {
+    uint time = p[1], heads = p[2], dim = p[3], start = p[4], rows = p[5];
+    uint h = i / (dim * rows);
+    return (((h / heads * time + start + (i / dim) % rows) * heads + h % heads) * dim + i % dim);
+}
+
+kernel void lm_head_tile(device const float *x [[buffer(0)]], device float *tile [[buffer(3)]],
+                         constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    tile[i] = x[lm_tile_offset(i, p)];
+}
+
+kernel void lm_store_head_tile(device const float *tile [[buffer(0)]], device float *x [[buffer(3)]],
+                               constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    uint offset = lm_tile_offset(i, p);
+    if (p[6]) x[offset] += tile[i];
+    else x[offset] = tile[i];
+}
+
+kernel void lm_tile_probabilities(device float *scores [[buffer(3)]], constant uint *p [[buffer(4)]],
+                                  constant float *f [[buffer(5)]], device float2 *saved [[buffer(6)]],
+                                  uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    uint t = p[2] + row % p[3], stride = p[4], base = row * stride;
+    threadgroup float scratch[256];
+    float2 stats = row_stats(scores + base, t + 1, f[0], scratch, lane);
+    float inv = 1 / stats.y;
+    if (lane == 0) saved[row / p[3] * p[1] + t] = float2(stats.x, inv);
+    for (uint j = lane; j < stride; j += 256)
+        scores[base + j] = j <= t ? exp((scores[base + j] - stats.x) * f[0]) * inv : 0;
+}
+
+kernel void lm_tile_softmax_grad(device const float2 *saved [[buffer(0)]], device float *ds [[buffer(3)]],
+                                 constant uint *p [[buffer(4)]], constant float *f [[buffer(5)]],
+                                 device float *prob [[buffer(6)]], uint row [[threadgroup_position_in_grid]],
+                                 uint lane [[thread_index_in_threadgroup]]) {
+    uint t = p[2] + row % p[3], stride = p[4], base = row * stride;
+    float2 stats = saved[row / p[3] * p[1] + t];
+    threadgroup float scratch[256];
+    float dot = 0;
+    for (uint j = lane; j < stride; j += 256) {
+        float w = j <= t ? exp((prob[base + j] - stats.x) * f[0]) * stats.y : 0;
+        prob[base + j] = w;
+        dot += w * ds[base + j];
+    }
+    float center = row_reduce<false>(dot, scratch, lane);
+    for (uint j = lane; j < stride; j += 256)
+        ds[base + j] = j <= t ? f[0] * prob[base + j] * (ds[base + j] - center) : 0;
+}

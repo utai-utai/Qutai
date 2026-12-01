@@ -2,6 +2,8 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include <cstring>
+#include <deque>
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -12,8 +14,12 @@ static id<MTLLibrary> library;
 static NSMutableDictionary *pipelines;
 static thread_local std::string error;
 static std::string deviceName;
-static uint64_t dispatches = 0;
-static NSMutableArray *pending;
+static std::atomic<uint64_t> dispatches = 0;
+struct Submission {
+    id<MTLCommandBuffer> command;
+    NSUInteger outputBytes;
+};
+static std::deque<Submission> pending;
 static NSUInteger pendingOutputBytes = 0;
 static std::mutex pendingMutex;
 
@@ -22,29 +28,58 @@ static int fail(NSString *message) {
     return 0;
 }
 
-static int drainLocked() {
-    for (id<MTLCommandBuffer> command in pending) {
+// Encode a short sequence of dependent operations into the same command buffer.
+// Metal retains the bound resources until each submitted command finishes.
+static id<MTLCommandBuffer> activeCommand;
+static NSUInteger activeOps = 0;
+static NSUInteger activeBytes = 0;
+
+static id<MTLCommandBuffer> commandLocked() {
+    if (!activeCommand) activeCommand = [queue commandBuffer];
+    return activeCommand;
+}
+
+static void submitLocked() {
+    if (!activeCommand) return;
+    [activeCommand commit];
+    pending.push_back({activeCommand, activeBytes});
+    pendingOutputBytes += activeBytes;
+    activeCommand = nil;
+    activeOps = 0;
+    activeBytes = 0;
+}
+
+static int retireFirstLocked() {
+    id<MTLCommandBuffer> command = pending.front().command;
+    if (command.status < MTLCommandBufferStatusCompleted)
         [command waitUntilCompleted];
-        if (command.status != MTLCommandBufferStatusCompleted)
-            return fail(command.error.localizedDescription ?: @"Metal command failed");
-    }
-    [pending removeAllObjects];
-    pendingOutputBytes = 0;
+    pendingOutputBytes -= pending.front().outputBytes;
+    pending.pop_front();
+    if (command.status != MTLCommandBufferStatusCompleted)
+        return fail(command.error.localizedDescription ?: @"Metal command failed");
     return 1;
 }
 
-static int drain() {
-    std::lock_guard<std::mutex> lock(pendingMutex);
-    return drainLocked();
+static int drainLocked() {
+    submitLocked();
+    while (!pending.empty()) {
+        if (!retireFirstLocked()) return 0;
+    }
+    return 1;
 }
 
-static int finish(id<MTLCommandBuffer> command, NSUInteger outputBytes) {
-    std::lock_guard<std::mutex> lock(pendingMutex);
-    [command commit];
-    [pending addObject:command];
-    // Queued commands retain their temporary buffers. Limit large LM tensors as well as command count.
-    pendingOutputBytes += outputBytes;
-    return (pending.count >= 64 || pendingOutputBytes >= (256u << 20)) ? drainLocked() : 1;
+static int finishLocked(NSUInteger outputBytes) {
+    ++activeOps;
+    activeBytes += outputBytes;
+    if (activeOps < 12 && activeBytes < (32u << 20)) return 1;
+    submitLocked();
+    while (!pending.empty()) {
+        id<MTLCommandBuffer> first = pending.front().command;
+        if (first.status < MTLCommandBufferStatusCompleted &&
+            pending.size() < 32 && pendingOutputBytes < (256u << 20)) break;
+        if (!retireFirstLocked()) return 0;
+    }
+    return 1;
 }
 
 static MPSMatrix *matrix(void *buffer, NSUInteger rows, NSUInteger columns, NSUInteger batch) {
@@ -61,6 +96,8 @@ uint64_t q_dispatches() { return dispatches; }
 
 int q_init(const char *source) {
     @autoreleasepool {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        if (library) return 1;
         device = MTLCreateSystemDefaultDevice();
         if (!device) return fail(@"No Metal device available");
         queue = [device newCommandQueue];
@@ -72,7 +109,6 @@ int q_init(const char *source) {
                                       options:options error:&problem];
         if (!library) return fail(problem.localizedDescription);
         pipelines = [NSMutableDictionary new];
-        pending = [NSMutableArray new];
         deviceName = [device.name UTF8String];
         return 1;
     }
@@ -100,7 +136,8 @@ void q_write(void *buffer, const void *source, uint64_t bytes) {
 
 int q_read(void *buffer, void *target, uint64_t bytes) {
     @autoreleasepool {
-        if (!drain()) return 0;
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        if (!drainLocked()) return 0;
         if (bytes) std::memcpy(target, [(__bridge id<MTLBuffer>)buffer contents], bytes);
         return 1;
     }
@@ -108,7 +145,8 @@ int q_read(void *buffer, void *target, uint64_t bytes) {
 
 int q_read_range(void *buffer, uint64_t offset, void *target, uint64_t bytes) {
     @autoreleasepool {
-        if (!drain()) return 0;
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        if (!drainLocked()) return 0;
         if (bytes) std::memcpy(target, (char *)[(__bridge id<MTLBuffer>)buffer contents] + offset, bytes);
         return 1;
     }
@@ -116,7 +154,8 @@ int q_read_range(void *buffer, uint64_t offset, void *target, uint64_t bytes) {
 
 int q_write_range(void *buffer, uint64_t offset, const void *source, uint64_t bytes) {
     @autoreleasepool {
-        if (!drain()) return 0;
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        if (!drainLocked()) return 0;
         if (bytes) std::memcpy((char *)[(__bridge id<MTLBuffer>)buffer contents] + offset, source, bytes);
         return 1;
     }
@@ -125,32 +164,37 @@ int q_write_range(void *buffer, uint64_t offset, const void *source, uint64_t by
 int q_copy(void *target, void *source, uint64_t bytes) {
     if (!bytes) return 1;
     @autoreleasepool {
-        id<MTLCommandBuffer> command = [queue commandBuffer];
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        id<MTLCommandBuffer> command = commandLocked();
         id<MTLBlitCommandEncoder> encoder = [command blitCommandEncoder];
         [encoder copyFromBuffer:(__bridge id<MTLBuffer>)source sourceOffset:0
                        toBuffer:(__bridge id<MTLBuffer>)target destinationOffset:0 size:bytes];
         [encoder endEncoding];
-        return finish(command, bytes);
+        return finishLocked(bytes);
     }
 }
 
 int q_sync() {
-    @autoreleasepool { return drain(); }
+    @autoreleasepool {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        return drainLocked();
+    }
 }
 
 int q_matmul(void *a, void *b, void *out, uint32_t rows, uint32_t inner, uint32_t columns,
              uint32_t batch, uint32_t transposeLeft, uint32_t transposeRight, uint32_t accumulate) {
     @autoreleasepool {
+        std::lock_guard<std::mutex> lock(pendingMutex);
         MPSMatrix *am = matrix(a, transposeLeft ? inner : rows, transposeLeft ? rows : inner, batch);
         MPSMatrix *bm = matrix(b, transposeRight ? columns : inner, transposeRight ? inner : columns, batch);
         MPSMatrix *om = matrix(out, rows, columns, batch);
         MPSMatrixMultiplication *kernel = [[MPSMatrixMultiplication alloc] initWithDevice:device
             transposeLeft:transposeLeft transposeRight:transposeRight resultRows:rows resultColumns:columns
             interiorColumns:inner alpha:1 beta:accumulate ? 1 : 0];
-        id<MTLCommandBuffer> command = [queue commandBuffer];
+        id<MTLCommandBuffer> command = commandLocked();
         [kernel encodeToCommandBuffer:command leftMatrix:am rightMatrix:bm resultMatrix:om];
         ++dispatches;
-        return finish(command, om.data.length);
+        return finishLocked(om.data.length);
     }
 }
 
@@ -159,6 +203,7 @@ int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaC
           uint32_t extraInputs, uint32_t extraOutputs) {
     if (!count) return 1;
     @autoreleasepool {
+        std::lock_guard<std::mutex> lock(pendingMutex);
         NSString *key = [NSString stringWithUTF8String:name];
         id<MTLComputePipelineState> pipeline = pipelines[key];
         if (!pipeline) {
@@ -169,7 +214,7 @@ int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaC
             if (!pipeline) return fail(problem.localizedDescription);
             pipelines[key] = pipeline;
         }
-        id<MTLCommandBuffer> command = [queue commandBuffer];
+        id<MTLCommandBuffer> command = commandLocked();
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
         [encoder setComputePipelineState:pipeline];
         for (int index = 0; index < 4; ++index)
@@ -191,7 +236,7 @@ int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaC
                threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
         }
         [encoder endEncoding];
-        if (!finish(command, outputBytes)) return 0;
+        if (!finishLocked(outputBytes)) return 0;
         ++dispatches;
         return 1;
     }

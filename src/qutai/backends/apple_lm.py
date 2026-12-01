@@ -102,7 +102,68 @@ def _kv_heads(values, batch, time, heads, kv_heads, dim):
                       meta=(time, heads, kv_heads, dim))
 
 
+# Fold the query heads sharing each KV head into GEMM's row dimension. A query
+# tile only sees the key prefix ending at its last row (inclusive).
+_QUERY_TILE = 256
+
+
+def _head_tile(source, batch, time, heads, dim, start, rows):
+    return apple._run("lm_head_tile", batch * heads * rows * dim, source,
+                      meta=(time, heads, dim, start, rows))
+
+
+def _store_head_tile(target, tile, time, heads, dim, start, rows, *, add=False):
+    apple._run("lm_store_head_tile", tile.size, tile, meta=(time, heads, dim, start, rows, int(add)),
+               out=target)
+
+
+def _tiled_attention(q, k, v, batch, time, heads, kv_heads, dim):
+    result = apple.AppleStorage(size=q.size)
+    stats = apple.AppleStorage(size=2 * batch * heads * time)
+    groups, repeat = batch * kv_heads, heads // kv_heads
+    for start in range(0, time, _QUERY_TILE):
+        rows = min(_QUERY_TILE, time - start)
+        prefix = start + rows
+        query = _head_tile(q, batch, time, heads, dim, start, rows)
+        key = _head_tile(k, batch, time, kv_heads, dim, 0, prefix)
+        value = _head_tile(v, batch, time, kv_heads, dim, 0, prefix)
+        scores = apple._mps_matmul(query, key, repeat * rows, dim, prefix,
+                                   batch=groups, transpose_right=True)
+        apple._run("lm_tile_probabilities", batch * heads * rows, meta=(time, start, rows, prefix),
+                   scalars=(1 / sqrt(dim),), group_size=256, out=scores, extra_outputs=(stats,))
+        context = apple._mps_matmul(scores, value, repeat * rows, prefix, dim, batch=groups)
+        _store_head_tile(result, context, time, heads, dim, start, rows)
+    return result, stats
+
+
+def _tiled_attention_backward(gradient, q, k, v, stats, batch, time, heads, kv_heads, dim):
+    dq = apple.AppleStorage(size=q.size)
+    dk, dv = apple.full(k.size), apple.full(v.size)
+    groups, repeat = batch * kv_heads, heads // kv_heads
+    for start in range(0, time, _QUERY_TILE):
+        rows = min(_QUERY_TILE, time - start)
+        prefix = start + rows
+        m = repeat * rows
+        query = _head_tile(q, batch, time, heads, dim, start, rows)
+        incoming = _head_tile(gradient, batch, time, heads, dim, start, rows)
+        key = _head_tile(k, batch, time, kv_heads, dim, 0, prefix)
+        value = _head_tile(v, batch, time, kv_heads, dim, 0, prefix)
+        prob = apple._mps_matmul(query, key, m, dim, prefix, batch=groups, transpose_right=True)
+        ds = apple._mps_matmul(incoming, value, m, dim, prefix, batch=groups, transpose_right=True)
+        apple._run("lm_tile_softmax_grad", batch * heads * rows, stats, meta=(time, start, rows, prefix),
+                   scalars=(1 / sqrt(dim),), group_size=256, out=ds, extra_outputs=(prob,))
+        query_grad = apple._mps_matmul(ds, key, m, prefix, dim, batch=groups)
+        _store_head_tile(dq, query_grad, time, heads, dim, start, rows)
+        key_grad = apple._mps_matmul(ds, query, prefix, m, dim, batch=groups, transpose_left=True)
+        value_grad = apple._mps_matmul(prob, incoming, prefix, m, dim, batch=groups, transpose_left=True)
+        _store_head_tile(dk, key_grad, time, kv_heads, dim, 0, prefix, add=True)
+        _store_head_tile(dv, value_grad, time, kv_heads, dim, 0, prefix, add=True)
+    return dq, dk, dv
+
+
 def attention(q, k, v, batch, time, heads, kv_heads, dim):
+    if time > _QUERY_TILE:
+        return _tiled_attention(q, k, v, batch, time, heads, kv_heads, dim)
     shape = (batch, heads, time, dim)
     query = _heads(q, batch, time, heads, dim)
     key = _kv_heads(k, batch, time, heads, kv_heads, dim)
@@ -116,6 +177,8 @@ def attention(q, k, v, batch, time, heads, kv_heads, dim):
 
 
 def attention_backward(gradient, q, k, v, out, weights, batch, time, heads, kv_heads, dim):
+    if time > _QUERY_TILE:
+        return _tiled_attention_backward(gradient, q, k, v, weights, batch, time, heads, kv_heads, dim)
     shape, score_shape = (batch, heads, time, dim), (batch, heads, time, time)
     query, incoming = _heads(q, batch, time, heads, dim), _heads(gradient, batch, time, heads, dim)
     key = _kv_heads(k, batch, time, heads, kv_heads, dim)
