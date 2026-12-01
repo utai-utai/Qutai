@@ -2,6 +2,7 @@ from math import cos, isfinite, pi
 from sys import float_info
 
 from ..nn.optimizers import clip_grad_norm
+from .config import DEFAULT_HEAD_CHUNK_SIZE
 from .precision import autocast, training_precision
 
 
@@ -54,7 +55,7 @@ def train_step(
     *,
     gradient_accumulation: int = 1,
     max_grad_norm: float | None = 1.0,
-    chunk_size: int = 128,
+    chunk_size: int = DEFAULT_HEAD_CHUNK_SIZE,
     precision: str | None = "auto",
 ) -> dict:
     """跨微批按有效 token 数加权更新。支持的 CUDA 设备默认启用 BF16，None 使用原精度。"""
@@ -124,7 +125,7 @@ def train(
     schedule=None,
     gradient_accumulation: int = 1,
     max_grad_norm: float | None = 1.0,
-    chunk_size: int = 128,
+    chunk_size: int = DEFAULT_HEAD_CHUNK_SIZE,
     precision: str | None = "auto",
 ):
     """逐步产生小的 metrics 字典；调用方可在 yield 后保存 checkpoint 或记录日志。"""

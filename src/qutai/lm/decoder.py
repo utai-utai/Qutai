@@ -3,7 +3,7 @@ from ..backends.device import default_dtype, get_backend
 from ..core.migration import move
 from ..core.shape import flatten_indices, infer_shape
 from ..core.tensor import Tensor
-from .config import Config
+from .config import Config, DEFAULT_HEAD_CHUNK_SIZE
 from .layers import (
     Block,
     Projection,
@@ -140,7 +140,7 @@ class Decoder:
             # 输出头复用同一个 embedding 叶子参数，反向自动合并两条贡献。
             return linear(hidden, self.embedding.weight)
 
-    def loss(self, tokens, labels=None, *, train=True, chunk_size=128):
+    def loss(self, tokens, labels=None, *, train=True, chunk_size=DEFAULT_HEAD_CHUNK_SIZE):
         if chunk_size <= 0:
             raise ValueError("输出头分块大小必须大于零")
         _, shape = self._tokens(tokens)

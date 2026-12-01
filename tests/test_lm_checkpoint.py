@@ -9,6 +9,7 @@ from qutai import is_available, nn
 from qutai.backends.cpu import CPUStorage
 from qutai.backends.cuda import CUDAStorage
 from qutai.lm import checkpoint
+from qutai.lm import Config, Decoder
 from qutai.lm.checkpoint import load_checkpoint, save_checkpoint
 from qutai.lm.data import PackedTokens, StatefulBatcher, TokenShards, write_token_shards
 
@@ -50,6 +51,20 @@ def update(model, optimizer, batches, rng):
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_strict_restore_allows_only_recomputation_policy_to_change(self):
+        config = Config(vocab_size=8, n_layers=1, d_model=4, n_heads=2, n_kv_heads=1, d_ff=8)
+        current = Decoder(config, seed=1)
+        legacy = Decoder(Config(**{**config.to_dict(), "activation_checkpointing": True}), seed=2)
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = save_checkpoint(folder, legacy)
+            metadata = load_checkpoint(manifest, current)
+            self.assertTrue(metadata["model_config"]["activation_checkpointing"])
+            self.assertFalse(current.config.activation_checkpointing)
+            self.assertEqual(current.embedding.weight.tolist(), legacy.embedding.weight.tolist())
+            current.config.rope_theta *= 2
+            with self.assertRaisesRegex(ValueError, "配置"):
+                load_checkpoint(manifest, current)
+
     def test_resume_matches_uninterrupted_with_groups_rng_cursor_and_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
             corpus = write_token_shards(

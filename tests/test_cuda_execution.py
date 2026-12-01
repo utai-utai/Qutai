@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from qutai import Tensor, is_available, nn
 from qutai.backends import cpu, cuda
@@ -41,6 +42,35 @@ class ParameterGroupTests(unittest.TestCase):
 
 @unittest.skipUnless(is_available("cuda"), "需要 CUDA 实卡")
 class CUDAExecutionTests(unittest.TestCase):
+    def test_cache_trims_idle_blocks_and_retries_allocation(self):
+        rt = cuda.get_runtime()
+        limit = rt.cache_limit_bytes
+        rt.empty_cache()
+        try:
+            rt.cache_limit_bytes = 128 << 10
+            small = cuda.CUDAStorage(32, "float32")
+            address = small.ptr
+            large = cuda.CUDAStorage(65536, "float32")
+            del small, large
+            self.assertEqual(rt._available[512], [address])
+            small = cuda.CUDAStorage(32, "float32")
+            self.assertEqual(small.ptr, address)
+            self.assertNotIn(512, rt._available)
+            del small
+            allocate = rt._malloc
+            calls = []
+            def fail_once(out, size):
+                calls.append(address in rt._blocks)
+                return 2 if len(calls) == 1 else allocate(out, size)
+            with patch.object(rt, "_malloc", side_effect=fail_once):
+                value = cuda.full(2048, 7, dtype="float32")
+            self.assertEqual(calls, [True, False])
+            self.assertEqual(value.tolist()[0], 7)
+            del value
+        finally:
+            rt.cache_limit_bytes = limit
+            rt.empty_cache()
+
     def test_dynamic_shape_cache_has_a_budget(self):
         runtime = cuda.get_runtime()
         limit = runtime.cache_limit_bytes

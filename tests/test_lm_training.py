@@ -1,6 +1,7 @@
 import itertools
 import math
 import unittest
+from unittest.mock import patch
 
 from qutai import Tensor, nn
 from qutai.backends.device import get_backend
@@ -44,6 +45,20 @@ class InfiniteGradient:
 
 
 class LMTrainingTests(unittest.TestCase):
+    def test_default_chunk_reaches_loss_and_training_entries(self):
+        self.assertFalse(Config().activation_checkpointing)
+        model = Decoder(tiny_config(), seed=5)
+        optimizer = nn.SGD(model, learning_rate=0.01)
+        tokens = [[1, 2, 3, 4]]
+        batch = [(tokens, None)]
+        from qutai.lm.decoder import projection_loss
+        with patch("qutai.lm.decoder.projection_loss", wraps=projection_loss) as head:
+            model.loss(tokens, train=False)
+            train_step(model, optimizer, batch)
+            list(train(model, optimizer, batch, steps=1))
+            list(train(model, optimizer, batch, steps=1, chunk_size=2))
+        self.assertEqual([call.args[3] for call in head.call_args_list], [1024, 1024, 1024, 2])
+
     def test_warmup_and_cosine_bounds(self):
         schedule = lambda step: cosine_learning_rate(
             step, peak=0.01, total_steps=10, warmup_steps=2, min_ratio=0.1

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..backends.device import get_backend
 from ..core.tensor import Tensor
+from .config import Config
 from .data import _tuples, file_hash
 
 
@@ -428,9 +429,16 @@ def load_checkpoint(
         tokenizer
     ):
         raise ValueError("checkpoint 的 tokenizer 哈希不一致")
-    # JSON 统一把 tuple 规范成 list 后比较配置。
-    if strict and metadata["model_config"] != json.loads(json.dumps(_config(model))):
-        raise ValueError("checkpoint 模型配置与目标模型不一致")
+    if strict:
+        saved = metadata["model_config"]
+        expected = json.loads(json.dumps(_config(model)))
+        # 激活重计算只改变训练时的显存用量，旧权重可以用新的执行策略恢复。
+        if isinstance(getattr(model, "config", None), Config) and isinstance(saved, dict):
+            saved = saved.copy()
+            saved.pop("activation_checkpointing", None)
+            expected.pop("activation_checkpointing", None)
+        if saved != expected:
+            raise ValueError("checkpoint 模型配置与目标模型不一致")
     named = dict(_named_parameters(model))
     if set(named) != set(metadata["aliases"]):
         raise ValueError("checkpoint 参数名称与目标模型不一致")

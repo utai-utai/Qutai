@@ -2,6 +2,9 @@ from dataclasses import asdict, dataclass
 from math import isfinite
 
 
+DEFAULT_HEAD_CHUNK_SIZE = 1024
+
+
 @dataclass
 class Config:
     vocab_size: int = 32768
@@ -18,7 +21,7 @@ class Config:
     rope_theta: float = 10000.0
     norm_eps: float = 1e-06
     aux_loss_coef: float = 0.01
-    activation_checkpointing: bool = True
+    activation_checkpointing: bool = False
 
     def __post_init__(self):
         dimensions = (

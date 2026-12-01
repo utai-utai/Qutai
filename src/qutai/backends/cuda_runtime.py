@@ -98,7 +98,6 @@ class Runtime:
         self._sources = {}
         self.allocated_bytes = self.reserved_bytes = 0
         self.peak_allocated_bytes = self.peak_reserved_bytes = 0
-        self.cache_limit_bytes = 1 << 30
         self.tensor_core_launches = 0
         self.blas_launches = 0
         self._blas_checked = False
@@ -115,6 +114,10 @@ class Runtime:
             self._check(self._device_get(ctypes.byref(self._device), 0), "选择第一个 GPU")
             self._check(self._retain(ctypes.byref(self._context), self._device), "取得 GPU 上下文")
             self._current()
+            free, total = ctypes.c_size_t(), ctypes.c_size_t()
+            self._check(self._mem_info(ctypes.byref(free), ctypes.byref(total)), "读取显存容量")
+            # 小卡或共用显卡时缩小闲置缓存；物理分配失败时仍会清空缓存后重试。
+            self.cache_limit_bytes = min(3 << 30, total.value // 8, free.value // 4)
             name = ctypes.create_string_buffer(256)
             self._check(self._device_name(name, len(name), self._device), "读取 GPU 名称")
             self.name = name.value.decode("utf8", "replace")
@@ -150,6 +153,7 @@ class Runtime:
         self._release = _bind(driver, "cuDevicePrimaryCtxRelease_v2", [integer], fallback="cuDevicePrimaryCtxRelease")
         self._set_current = _bind(driver, "cuCtxSetCurrent", [pointer])
         self._sync = _bind(driver, "cuCtxSynchronize", [])
+        self._mem_info = _bind(driver, "cuMemGetInfo_v2", [ctypes.POINTER(size), ctypes.POINTER(size)])
         self._malloc = _bind(driver, "cuMemAlloc_v2", [ctypes.POINTER(device_pointer), size])
         self._free = _bind(driver, "cuMemFree_v2", [device_pointer])
         self._upload = _bind(driver, "cuMemcpyHtoD_v2", [device_pointer, pointer, size])
@@ -211,6 +215,8 @@ class Runtime:
             pool = self._available.get(capacity, [])
             if pool:
                 pointer = pool.pop()
+                if not pool:
+                    del self._available[capacity]
             else:
                 value = ctypes.c_uint64()
                 status = self._malloc(ctypes.byref(value), capacity)
@@ -234,20 +240,31 @@ class Runtime:
             if self._closed or ptr not in self._allocations: return
             self.allocated_bytes -= self._allocations.pop(ptr)
             # 所有后续读写仍在同一默认流，复用排在旧内核之后，不提前物理释放。
-            self._available.setdefault(self._blocks[ptr], []).append(ptr)
-            # 动态专家形状不能把闲置缓存堆到 WDDM 的物理显存预算之外。
+            capacity = self._blocks[ptr]
+            self._available.setdefault(capacity, []).append(ptr)
             if self.reserved_bytes - self.allocated_bytes > self.cache_limit_bytes:
-                self.empty_cache()
+                self._trim_cache(self.allocated_bytes + self.cache_limit_bytes // 8)
 
     def empty_cache(self):
         with self._lock:
-            self._current()
-            self._check(self._sync(), "等待闲置显存释放")
-            for pointers in self._available.values():
-                for ptr in pointers:
-                    self._check(self._free(ptr), "释放闲置显存")
-                    self.reserved_bytes -= self._blocks.pop(ptr)
-            self._available.clear()
+            self._trim_cache(0)
+
+    def _trim_cache(self, target_reserved):
+        self._current()
+        self._check(self._sync(), "等待闲置显存释放")
+        # 优先归还大块，保留常用的小块；降到低水位后给下一批释放留出空间。
+        for size in sorted(self._available, reverse=True):
+            pool = self._available[size]
+            while pool and self.reserved_bytes > target_reserved:
+                ptr = pool[-1]
+                self._check(self._free(ptr), "释放闲置显存")
+                pool.pop()
+                del self._blocks[ptr]
+                self.reserved_bytes -= size
+            if not pool:
+                del self._available[size]
+            if self.reserved_bytes <= target_reserved:
+                break
 
     def memory_stats(self):
         return {"allocated_bytes": self.allocated_bytes, "reserved_bytes": self.reserved_bytes,
