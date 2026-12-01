@@ -16,7 +16,6 @@ kernel void pointwise(device const float *a [[buffer(0)]], device const float *b
         case 7: out[i] = max(a[i], 0.0f); break;
         case 8: out[i] = b[i] > 0 ? a[i] : 0; break;
         case 9: out[i] = f[0]; break;
-        case 10: out[i] = f[0] * a[i] + (1 - f[0]) * b[i]; break;
     }
 }
 
@@ -56,10 +55,17 @@ kernel void matrix_multiply(device const float *a [[buffer(0)]], device const fl
     out[i] = total;
 }
 
-kernel void adamw_update(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]],
-                         device const float *c [[buffer(2)]], device float *out [[buffer(3)]],
-                         constant float *f [[buffer(5)]], uint i [[thread_position_in_grid]]) {
-    out[i] = a[i] * f[4] - f[0] * (b[i] / f[1]) / (sqrt(c[i] / f[2]) + f[3]);
+kernel void adamw_update(device const float *values [[buffer(0)]], device const float *gradient [[buffer(1)]],
+                         device const float *average [[buffer(2)]], device float *out [[buffer(3)]],
+                         constant float *f [[buffer(5)]], device const float *square [[buffer(6)]],
+                         device float *nextAverage [[buffer(7)]], device float *nextSquare [[buffer(8)]],
+                         uint i [[thread_position_in_grid]]) {
+    float g = gradient[i];
+    float m = f[1] * average[i] + (1 - f[1]) * g;
+    float v = f[2] * square[i] + (1 - f[2]) * (g * g);
+    nextAverage[i] = m;
+    nextSquare[i] = v;
+    out[i] = values[i] * f[6] - f[0] * (m / f[3]) / (sqrt(v / f[4]) + f[5]);
 }
 
 inline float erf_value(float x) {
@@ -131,14 +137,56 @@ kernel void cross_entropy_grad(device const float *a [[buffer(0)]], device const
     out[i]=(a[i]-(long(i%p[1])==b[i/p[1]] ? 1.0f:0.0f))*c[0]/p[2];
 }
 
-kernel void vector_norm(device const float *a [[buffer(0)]], device float *out [[buffer(3)]], constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
-    float scale=0, ssq=1;
-    for(uint k=0;k<p[1];++k) {
-        float v=abs(a[k]);
-        if(!isfinite(v)) { out[0]=v; return; }
-        if(v) { if(v>scale) { float r=scale/v; ssq=1+ssq*r*r; scale=v; } else { float r=v/scale; ssq+=r*r; } }
+// All callers dispatch full 256-thread groups. The final barrier lets callers reuse scratch.
+template <bool maximum, typename T>
+inline T row_reduce(T value, threadgroup T *scratch, uint lane) {
+    scratch[lane] = value;
+    for (uint stride = 128; stride; stride /= 2) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane < stride)
+            scratch[lane] = maximum ? max(scratch[lane], scratch[lane + stride])
+                                    : scratch[lane] + scratch[lane + stride];
     }
-    out[0]=scale*sqrt(ssq);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    T result = scratch[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return result;
+}
+
+kernel void vector_norm(device const float *data [[buffer(0)]], device float *out [[buffer(3)]],
+                        constant uint *p [[buffer(4)]], uint group [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_threadgroup]]) {
+    threadgroup uint magnitudes[256];
+    threadgroup float sums[256];
+    uint magnitude = 0;
+    ulong start = ulong(group) * 256 + lane, stride = ulong(p[0]) * 256;
+    float squares = 0;
+    for (ulong i = start; i < p[1]; i += stride) {
+        float value = data[i];
+        magnitude = max(magnitude, as_type<uint>(value) & 0x7fffffffu);
+        squares += value * value;
+    }
+    // Comparing the IEEE magnitude bits also propagates NaN and infinity under Metal fast math.
+    magnitude = row_reduce<true>(magnitude, magnitudes, lane);
+    float peak = as_type<float>(magnitude);
+    if (magnitude == 0 || magnitude >= 0x7f800000u) {
+        if (lane == 0) out[p[2] + group] = peak;
+        return;
+    }
+    // This interval keeps the squared peak normal and the sum finite even at 2^32 elements.
+    // Outside it, rescale as before to handle very small and very large gradients.
+    if (peak >= 0x1p-32f && peak <= 0x1p45f) {
+        float sum = row_reduce<false>(squares, sums, lane);
+        if (lane == 0) out[p[2] + group] = sqrt(sum);
+        return;
+    }
+    float total = 0;
+    for (ulong i = start; i < p[1]; i += stride) {
+        float x = precise::divide(data[i], peak);
+        total += x * x;
+    }
+    total = row_reduce<false>(total, sums, lane);
+    if (lane == 0) out[p[2] + group] = peak * sqrt(total);
 }
 
 // p: output count, N,C,H,W,O,KH,KW,SH,SW,PH,PW,OH,OW,bias

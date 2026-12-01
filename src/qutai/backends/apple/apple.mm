@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 // Python 只接触 C 接口；Metal 对象及其所有权留在桥接层。
@@ -13,26 +14,44 @@ static thread_local std::string error;
 static std::string deviceName;
 static uint64_t dispatches = 0;
 static NSMutableArray *pending;
+static NSUInteger pendingOutputBytes = 0;
+static std::mutex pendingMutex;
 
 static int fail(NSString *message) {
     error = [message UTF8String];
     return 0;
 }
 
-static int drain() {
+static int drainLocked() {
     for (id<MTLCommandBuffer> command in pending) {
         [command waitUntilCompleted];
         if (command.status != MTLCommandBufferStatusCompleted)
             return fail(command.error.localizedDescription ?: @"Metal command failed");
     }
     [pending removeAllObjects];
+    pendingOutputBytes = 0;
     return 1;
 }
 
-static int finish(id<MTLCommandBuffer> command) {
+static int drain() {
+    std::lock_guard<std::mutex> lock(pendingMutex);
+    return drainLocked();
+}
+
+static int finish(id<MTLCommandBuffer> command, NSUInteger outputBytes) {
+    std::lock_guard<std::mutex> lock(pendingMutex);
     [command commit];
     [pending addObject:command];
-    return pending.count >= 64 ? drain() : 1;
+    // Queued commands retain their temporary buffers. Limit large LM tensors as well as command count.
+    pendingOutputBytes += outputBytes;
+    return (pending.count >= 64 || pendingOutputBytes >= (256u << 20)) ? drainLocked() : 1;
+}
+
+static MPSMatrix *matrix(void *buffer, NSUInteger rows, NSUInteger columns, NSUInteger batch) {
+    MPSMatrixDescriptor *descriptor = [MPSMatrixDescriptor matrixDescriptorWithRows:rows
+        columns:columns matrices:batch rowBytes:columns * sizeof(float)
+        matrixBytes:rows * columns * sizeof(float) dataType:MPSDataTypeFloat32];
+    return [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)buffer descriptor:descriptor];
 }
 
 extern "C" {
@@ -111,7 +130,7 @@ int q_copy(void *target, void *source, uint64_t bytes) {
         [encoder copyFromBuffer:(__bridge id<MTLBuffer>)source sourceOffset:0
                        toBuffer:(__bridge id<MTLBuffer>)target destinationOffset:0 size:bytes];
         [encoder endEncoding];
-        return finish(command);
+        return finish(command, bytes);
     }
 }
 
@@ -119,24 +138,25 @@ int q_sync() {
     @autoreleasepool { return drain(); }
 }
 
-int q_matmul(void *a, void *b, void *out, uint32_t rows, uint32_t inner, uint32_t columns) {
+int q_matmul(void *a, void *b, void *out, uint32_t rows, uint32_t inner, uint32_t columns,
+             uint32_t batch, uint32_t transposeLeft, uint32_t transposeRight, uint32_t accumulate) {
     @autoreleasepool {
-        MPSMatrixDescriptor *ad = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:inner rowBytes:inner*4 dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor *bd = [MPSMatrixDescriptor matrixDescriptorWithRows:inner columns:columns rowBytes:columns*4 dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor *od = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:columns rowBytes:columns*4 dataType:MPSDataTypeFloat32];
-        MPSMatrix *am = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)a descriptor:ad];
-        MPSMatrix *bm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)b descriptor:bd];
-        MPSMatrix *om = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out descriptor:od];
-        MPSMatrixMultiplication *kernel = [[MPSMatrixMultiplication alloc] initWithDevice:device transposeLeft:NO transposeRight:NO resultRows:rows resultColumns:columns interiorColumns:inner alpha:1 beta:0];
+        MPSMatrix *am = matrix(a, transposeLeft ? inner : rows, transposeLeft ? rows : inner, batch);
+        MPSMatrix *bm = matrix(b, transposeRight ? columns : inner, transposeRight ? inner : columns, batch);
+        MPSMatrix *om = matrix(out, rows, columns, batch);
+        MPSMatrixMultiplication *kernel = [[MPSMatrixMultiplication alloc] initWithDevice:device
+            transposeLeft:transposeLeft transposeRight:transposeRight resultRows:rows resultColumns:columns
+            interiorColumns:inner alpha:1 beta:accumulate ? 1 : 0];
         id<MTLCommandBuffer> command = [queue commandBuffer];
         [kernel encodeToCommandBuffer:command leftMatrix:am rightMatrix:bm resultMatrix:om];
         ++dispatches;
-        return finish(command);
+        return finish(command, om.data.length);
     }
 }
 
 int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaCount,
-          const float *scalars, uint32_t scalarCount, uint64_t count, uint32_t groupSize) {
+          const float *scalars, uint32_t scalarCount, uint64_t count, uint32_t groupSize,
+          uint32_t extraInputs, uint32_t extraOutputs) {
     if (!count) return 1;
     @autoreleasepool {
         NSString *key = [NSString stringWithUTF8String:name];
@@ -154,6 +174,12 @@ int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaC
         [encoder setComputePipelineState:pipeline];
         for (int index = 0; index < 4; ++index)
             [encoder setBuffer:(__bridge id<MTLBuffer>)(buffers[index] ?: buffers[3]) offset:0 atIndex:index];
+        NSUInteger outputBytes = [(__bridge id<MTLBuffer>)buffers[3] length];
+        for (uint32_t i = 0; i < extraInputs + extraOutputs; ++i) {
+            id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)buffers[4 + i];
+            [encoder setBuffer:buffer offset:0 atIndex:6 + i];
+            if (i >= extraInputs) outputBytes += buffer.length;
+        }
         [encoder setBytes:meta length:metaCount * sizeof(uint32_t) atIndex:4];
         [encoder setBytes:scalars length:scalarCount * sizeof(float) atIndex:5];
         if (groupSize) {
@@ -165,7 +191,7 @@ int q_run(const char *name, void **buffers, const uint32_t *meta, uint32_t metaC
                threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
         }
         [encoder endEncoding];
-        if (!finish(command)) return 0;
+        if (!finish(command, outputBytes)) return 0;
         ++dispatches;
         return 1;
     }

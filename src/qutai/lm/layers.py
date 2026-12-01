@@ -308,7 +308,17 @@ class SwiGLU:
         )
 
     def __call__(self, x):
-        return self.down(silu(self.gate(x)) * self.up(x))
+        gate = self.gate(x)
+        up = self.up(x)
+        if gate.device == "apple":
+            product = record(
+                Tensor(apple_lm.swiglu(gate.storage, up.storage), shape=gate.shape),
+                (gate, up),
+                lambda g: apple_lm.swiglu_backward(g, gate.storage, up.storage),
+            )
+        else:
+            product = silu(gate) * up
+        return self.down(product)
 
     def parameters(self):
         return (*self.gate.parameters(), *self.up.parameters(), *self.down.parameters())

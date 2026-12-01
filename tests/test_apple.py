@@ -4,14 +4,14 @@ import ctypes as ct
 import subprocess
 import sys
 import unittest
-from math import fsum
+from math import exp, fsum, hypot, isfinite, log
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from qutai import Tensor, Stream, is_available, lm, nn, qnn, quantum, synchronize
-from qutai.backends import apple, cpu
+from qutai.backends import apple, apple_lm, cpu, cpu_lm
 from qutai.backends.device import transfer
 
 
@@ -384,6 +384,86 @@ class AppleTests(unittest.TestCase):
         for actual, expected in zip(results[1], results[0], strict=True):
             self.assertAlmostEqual(actual[0], expected[0], places=5)
             self.assertClose(actual[1], expected[1])
+
+    def test_fused_adamw_keeps_inputs_and_matches_cpu_moments(self):
+        rng = Random(42)
+        arrays = [[rng.uniform(-1, 1) for _ in range(513)] for _ in range(4)]
+        arrays[3] = [x * x for x in arrays[3]]
+        settings = dict(step=7, learning_rate=0.007, betas=(0.85, 0.97), eps=1e-6, weight_decay=0.03)
+        host = [cpu.storage(a, dtype="float32") for a in arrays]
+        device = [apple.storage(a) for a in arrays]
+        saved = [x.tolist() for x in device]
+        expected = cpu.adamw_step(*host, **settings)
+        actual = apple.adamw_step(*device, **settings)
+        for old, original in zip(device, saved, strict=True):
+            self.assertEqual(old.tolist(), original)
+        for gpu, reference in zip(actual, expected, strict=True):
+            self.assertClose(gpu.tolist(), reference.tolist())
+
+    def test_grouped_attention_reuses_workspace_and_sums_each_kv_group(self):
+        rng = Random(92)
+        batch, time, heads, kv_heads, dim = dimensions = (2, 17, 4, 2, 8)
+        query_count = batch * time * heads * dim
+        kv_count = batch * time * kv_heads * dim
+        inputs = [[rng.uniform(-1, 1) for _ in range(n)] for n in (query_count, kv_count, kv_count, query_count)]
+        results = []
+        for backend, lm_backend in ((cpu, cpu_lm), (apple, apple_lm)):
+            q, k, v, gradient = [backend.storage(x, dtype="float32") for x in inputs]
+            output, saved = lm_backend.attention(q, k, v, *dimensions)
+            gradients = lm_backend.attention_backward(gradient, q, k, v, output, saved, *dimensions)
+            results.append([x.tolist() for x in (output, *gradients)])
+        for gpu, reference in zip(results[1], results[0], strict=True):
+            self.assertClose(gpu, reference)
+
+    def test_decoder_mps_gemm_odd_shapes_transposition_and_accumulation(self):
+        rows, inner, cols = 19, 23, 17
+        rng = Random(5)
+        left = [rng.uniform(-1, 1) for _ in range(rows * inner)]
+        right = [rng.uniform(-1, 1) for _ in range(inner * cols)]
+        for ta in (False, True):
+            for tb in (False, True):
+                with self.subTest(transpose_left=ta, transpose_right=tb):
+                    outputs = []
+                    for backend, lm_backend in ((cpu, cpu_lm), (apple, apple_lm)):
+                        a = backend.storage(left, dtype="float32")
+                        b = backend.storage(right, dtype="float32")
+                        out = backend.full(rows * cols, 0.25, dtype="float32")
+                        result = lm_backend.gemm(a, b, rows, inner, cols, transpose_left=ta,
+                                                 transpose_right=tb, out=out, accumulate=True)
+                        self.assertIs(result, out)
+                        outputs.append(out.tolist())
+                    self.assertClose(*outputs)
+
+    def test_decoder_parallel_head_handles_wide_rows_offsets_and_ignored_labels(self):
+        width = 1031
+        values = [1000000 + (i % 16) * 0.5 for i in range(3 * width)]
+        logits = apple.storage(values)
+        labels = apple_lm.prepare_labels((100, 19, -100, width - 1))
+        loss = apple_lm.head_loss(logits, labels, 3, width, start=1).tolist()[0]
+        grad = apple_lm.head_gradient(logits, labels, 3, width, apple.full(1, 3), 2, start=1)
+        expected, total = [], 0.0
+        for row, label in enumerate((19, -100, width - 1)):
+            scores = values[row * width:(row + 1) * width]
+            if label == -100:
+                expected.extend([0.0] * width)
+                continue
+            peak = max(scores)
+            weights = [exp(x - peak) for x in scores]
+            normalizer = fsum(weights)
+            total += log(normalizer) - (scores[label] - peak)
+            expected.extend(1.5 * (w / normalizer - (i == label)) for i, w in enumerate(weights))
+        self.assertAlmostEqual(loss, total, places=5)
+        self.assertClose(grad.tolist(), expected)
+
+    def test_parallel_gradient_norm_disjoint_buffers_and_nonfinite_values(self):
+        self.assertEqual(apple.global_norm([apple.storage([])]), 0)
+        sizes = (1025, 300001)
+        for magnitude in (1e-32, 1e30):
+            data = [apple.full(n, magnitude) for n in sizes]
+            expected = hypot(*(magnitude * n ** 0.5 for n in sizes))
+            self.assertAlmostEqual(apple.global_norm(data) / expected, 1, places=5)
+        for invalid in (float("inf"), float("nan")):
+            self.assertFalse(isfinite(apple.global_norm([apple.full(1025, 1), apple.storage([invalid])])))
 
     def test_decoder_dense_moe_gradients_and_chunked_checkpoint_resume(self):
         inputs = [[1, 2, 3, 1], [4, 3, 2, 4]]

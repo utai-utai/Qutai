@@ -14,6 +14,11 @@ def normal(size, mean=0.0, std=1.0, *, seed=None, dtype="float32"):
 def gemm(a, b, rows, inner, cols, *, transpose_left=False, transpose_right=False, out_dtype=None, out=None, accumulate=False):
     if out_dtype not in (None, "float32"): raise ValueError("Apple GEMM 只支持 float32")
     if accumulate and out is None: raise ValueError("累加 GEMM 需要提供输出存储")
+    if out is not None and (out.dtype != "float32" or out.size != rows * cols):
+        raise ValueError("Apple GEMM 输出大小或精度不匹配")
+    if rows * inner * cols >= 4096 and out is not a and out is not b:
+        return apple._mps_matmul(a, b, rows, inner, cols, transpose_left=transpose_left,
+                                 transpose_right=transpose_right, out=out, accumulate=accumulate)
     if transpose_left: a = apple.transpose(a, (inner, rows))
     if transpose_right: b = apple.transpose(b, (cols, inner))
     result = apple.matmul(a, b, (rows, inner), (inner, cols))
@@ -27,32 +32,43 @@ def take(values, start, size):
 
 
 def add_into(target, source):
-    apple.copy_into(target, apple.add(target, source))
+    apple.add_into(target, source)
 
 
 def embedding(weight, ids, width):
-    return apple.gather(weight, [token * width + j for token in ids for j in range(width)])
+    return apple._run("lm_embedding", len(ids) * width, weight, apple.storage(ids, dtype="int64"),
+                      meta=(width,))
 
 
 def embedding_backward(gradient, ids, count, width):
-    return apple._run("lm_embedding_grad", count*width, gradient, apple.storage(ids, dtype="int64"), meta=(len(ids), width))
+    # Only process tokens present in the batch. Keep row order for repeatable gradient sums.
+    groups = {}
+    for row, token in enumerate(ids):
+        groups.setdefault(token, []).append(row)
+    segments, positions = [], []
+    for token, rows in groups.items():
+        segments.extend((token, len(positions), len(rows)))
+        positions.extend(rows)
+    return apple._run("lm_embedding_grad", len(groups) * width, gradient,
+                      apple.storage(segments, dtype="int64"), apple.storage(positions, dtype="int64"),
+                      meta=(width,), out=apple.full(count * width))
 
 
 def rms_norm(values, weight, width, eps):
-    shape = (values.size // width, width)
-    average = apple.mean(apple.square(values), shape, 1)
-    inverse = apple._run("math_unary", shape[0], apple.add(average, apple.full(shape[0], eps)), meta=(4,))
-    normalized = apple.multiply(values, apple.broadcast(inverse, (shape[0], 1), shape))
-    return apple.multiply(normalized, apple.broadcast(weight, (width,), shape)), inverse
+    rows = values.size // width
+    inverse = apple.AppleStorage(size=rows)
+    output = apple._run("lm_rms_norm", rows, values, weight, inverse, meta=(width,), scalars=(eps,),
+                        group_size=256, out=apple.AppleStorage(size=values.size))
+    return output, inverse
 
 
 def rms_norm_backward(gradient, values, weight, inverse, width):
-    shape = (values.size // width, width)
-    inv = apple.broadcast(inverse, (shape[0], 1), shape)
-    weighted = apple.multiply(gradient, apple.broadcast(weight, (width,), shape))
-    projection = apple.broadcast(apple.mean(apple.multiply(weighted, values), shape, 1), (shape[0], 1), shape)
-    incoming = apple.multiply(inv, apple.subtract(weighted, apple.multiply(apple.multiply(values, apple.square(inv)), projection)))
-    return incoming, apple.sum(apple.multiply(apple.multiply(gradient, values), inv), shape, 0)
+    rows = values.size // width
+    weighted = apple._run("lm_rms_weighted", values.size, gradient, weight, meta=(width,))
+    incoming = apple._run("lm_rms_input_grad", rows, weighted, values, inverse, meta=(width,),
+                          group_size=256, out=apple.AppleStorage(size=values.size))
+    weight_grad = apple._run("lm_rms_weight_grad", width, gradient, values, inverse, meta=(rows,))
+    return incoming, weight_grad
 
 
 def silu(values):
@@ -63,6 +79,16 @@ def silu_backward(gradient, values):
     return apple._run("lm_silu", values.size, values, gradient, meta=(1,))
 
 
+def swiglu(gate, up):
+    return apple._run("lm_swiglu", gate.size, gate, up)
+
+
+def swiglu_backward(gradient, gate, up):
+    up_grad = apple.AppleStorage(size=up.size)
+    gate_grad = apple._run("lm_swiglu_grad", gate.size, gradient, gate, up, extra_outputs=(up_grad,))
+    return gate_grad, up_grad
+
+
 def rope(values, batch, time, heads, dim, theta, offset=0, inverse=False):
     return apple._run("lm_rope", values.size, values, meta=(time, heads, dim, offset, int(inverse)), scalars=(theta,))
 
@@ -71,38 +97,39 @@ def _heads(values, batch, time, heads, dim):
     return apple.transpose(values, (batch, time, heads, dim), (0, 2, 1, 3))
 
 
-def _kv_positions(batch, time, heads, kv_heads, dim):
-    return [((b*time+t)*kv_heads+h//(heads//kv_heads))*dim+j
-            for b in range(batch) for h in range(heads) for t in range(time) for j in range(dim)]
+def _kv_heads(values, batch, time, heads, kv_heads, dim):
+    return apple._run("lm_kv_heads", batch * heads * time * dim, values,
+                      meta=(time, heads, kv_heads, dim))
 
 
 def attention(q, k, v, batch, time, heads, kv_heads, dim):
     shape = (batch, heads, time, dim)
     query = _heads(q, batch, time, heads, dim)
-    positions = _kv_positions(batch, time, heads, kv_heads, dim)
-    key, value = apple.gather(k, positions), apple.gather(v, positions)
-    scores = apple.scale(apple.matmul(query, apple.transpose(key, shape, (0, 1, 3, 2)), shape, (batch, heads, dim, time)), 1/sqrt(dim))
-    mask = apple.storage(0 if j <= i else -float('inf') for i in range(time) for j in range(time))
-    scores = apple.add(scores, apple.broadcast(mask, (time, time), (batch, heads, time, time)))
-    weights = apple.softmax(scores, (batch, heads, time, time), 3)
-    output = apple.matmul(weights, value, (batch, heads, time, time), shape)
+    key = _kv_heads(k, batch, time, heads, kv_heads, dim)
+    value = _kv_heads(v, batch, time, heads, kv_heads, dim)
+    scores = apple._mps_matmul(query, key, time, dim, time, batch=batch * heads, transpose_right=True)
+    rows = batch * heads * time
+    weights = apple._run("lm_causal_softmax", rows, meta=(time,), scalars=(1 / sqrt(dim),),
+                         group_size=256, out=scores)
+    output = apple._mps_matmul(weights, value, time, time, dim, batch=batch * heads)
     return apple.transpose(output, shape, (0, 2, 1, 3)), weights
 
 
 def attention_backward(gradient, q, k, v, out, weights, batch, time, heads, kv_heads, dim):
     shape, score_shape = (batch, heads, time, dim), (batch, heads, time, time)
-    positions = _kv_positions(batch, time, heads, kv_heads, dim)
     query, incoming = _heads(q, batch, time, heads, dim), _heads(gradient, batch, time, heads, dim)
-    key, value = apple.gather(k, positions), apple.gather(v, positions)
-    dp = apple.matmul(incoming, apple.transpose(value, shape, (0, 1, 3, 2)), shape, (batch, heads, dim, time))
-    center = apple.broadcast(apple.sum(apple.multiply(dp, weights), score_shape, 3), (batch, heads, time, 1), score_shape)
-    ds = apple.scale(apple.multiply(weights, apple.subtract(dp, center)), 1/sqrt(dim))
+    key = _kv_heads(k, batch, time, heads, kv_heads, dim)
+    value = _kv_heads(v, batch, time, heads, kv_heads, dim)
+    dp = apple._mps_matmul(incoming, value, time, dim, time, batch=batch * heads, transpose_right=True)
+    ds = apple._run("lm_causal_softmax_grad", batch * heads * time, weights, meta=(time,),
+                    scalars=(1 / sqrt(dim),), group_size=256, out=dp)
     dq = apple.matmul(ds, key, score_shape, shape)
-    dk = apple.matmul(apple.transpose(ds, score_shape, (0, 1, 3, 2)), query, score_shape, shape)
-    dv = apple.matmul(apple.transpose(weights, score_shape, (0, 1, 3, 2)), incoming, score_shape, shape)
-    grouped = (batch, kv_heads, heads//kv_heads, time, dim)
-    dk = apple.transpose(apple.sum(dk, grouped, 2), (batch, kv_heads, time, dim), (0, 2, 1, 3))
-    dv = apple.transpose(apple.sum(dv, grouped, 2), (batch, kv_heads, time, dim), (0, 2, 1, 3))
+    dk = apple._mps_matmul(ds, query, time, time, dim, batch=batch * heads, transpose_left=True)
+    dv = apple._mps_matmul(weights, incoming, time, time, dim, batch=batch * heads, transpose_left=True)
+    kv_size = batch * time * kv_heads * dim
+    meta = (time, heads, kv_heads, dim)
+    dk = apple._run("lm_kv_heads_grad", kv_size, dk, meta=meta)
+    dv = apple._run("lm_kv_heads_grad", kv_size, dv, meta=meta)
     return apple.transpose(dq, shape, (0, 2, 1, 3)), dk, dv
 
 
@@ -151,12 +178,11 @@ def combine_backward(gradient, outputs, weights, route, width):
 
 
 def head_rows(values, start, count, width, time):
-    return apple.gather(values, [((row//(time-1))*time+row%(time-1))*width+j for row in range(start,start+count) for j in range(width)])
+    return apple._run("lm_head_rows", count * width, values, meta=(start, width, time, 0))
 
 
 def head_rows_backward(target, gradient, start, count, width, time):
-    positions=[((row//(time-1))*time+row%(time-1))*width+j for row in range(start,start+count) for j in range(width)]
-    add_into(target, apple.scatter(gradient, positions, target.size))
+    apple._run("lm_head_rows", count * width, gradient, meta=(start, width, time, 1), out=target)
 
 
 def prepare_labels(labels):
@@ -164,9 +190,10 @@ def prepare_labels(labels):
 
 
 def head_loss(logits, labels, rows, vocab, *, start=0):
-    losses=apple._run("lm_head_loss", rows, logits, labels, meta=(vocab,start))
+    losses = apple._run("lm_head_loss", rows, logits, labels, meta=(vocab, start), group_size=256)
     return apple.sum(losses)
 
 
 def head_gradient(logits, labels, rows, vocab, gradient, count, *, start=0):
-    return apple._run("lm_head_grad", logits.size, apple.softmax(logits, (rows,vocab), 1), labels, gradient, meta=(vocab,start,count))
+    return apple._run("lm_head_grad", rows, logits, labels, gradient, meta=(vocab, start, count),
+                      group_size=256, out=apple.AppleStorage(size=logits.size))

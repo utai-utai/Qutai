@@ -43,7 +43,7 @@ def _runtime():
     signatures = {
         "q_error": (ct.c_char_p, []), "q_device_name": (ct.c_char_p, []), "q_dispatches": (ct.c_uint64, []),
         "q_init": (ct.c_int, [ct.c_char_p]), "q_alloc": (ct.c_void_p, [ct.c_uint64]),
-        "q_matmul": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_uint32, ct.c_uint32, ct.c_uint32]),
+        "q_matmul": (ct.c_int, [ct.c_void_p] * 3 + [ct.c_uint32] * 7),
         "q_free": (None, [ct.c_void_p]),
         "q_write": (None, [ct.c_void_p, ct.c_void_p, ct.c_uint64]),
         "q_read": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_uint64]),
@@ -51,7 +51,7 @@ def _runtime():
         "q_write_range": (ct.c_int, [ct.c_void_p, ct.c_uint64, ct.c_void_p, ct.c_uint64]),
         "q_copy": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_uint64]), "q_sync": (ct.c_int, []),
         "q_run": (ct.c_int, [ct.c_char_p, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_uint32), ct.c_uint32,
-                             ct.POINTER(ct.c_float), ct.c_uint32, ct.c_uint64, ct.c_uint32]),
+                             ct.POINTER(ct.c_float), ct.c_uint32, ct.c_uint64, ct.c_uint32, ct.c_uint32, ct.c_uint32]),
     }
     for name, (result_type, arguments) in signatures.items():
         function = getattr(api, name)
@@ -150,15 +150,17 @@ def copy_into(target: AppleStorage, source: AppleStorage) -> None:
 
 def _run(name: str, size: int, a: AppleStorage | None = None, b: AppleStorage | None = None,
          c: AppleStorage | None = None, *, meta: tuple = (), scalars: tuple = (), dtype: str | None = None,
-         out: AppleStorage | None = None, group_size: int = 0) -> AppleStorage:
+         out: AppleStorage | None = None, group_size: int = 0, extra_inputs=(), extra_outputs=()) -> AppleStorage:
     dtype = dtype or (a.dtype if a is not None else "float32")
     if name == "pointwise" and dtype == "complex64": name = "complex_pointwise"
     result = AppleStorage(size=size, dtype=dtype) if out is None else out
-    buffers = (ct.c_void_p * 4)(*(value._buffer if value is not None else None for value in (a, b, c, result)))
+    bindings = (a, b, c, result, *extra_inputs, *extra_outputs)
+    buffers = (ct.c_void_p * len(bindings))(*(value._buffer if value is not None else None for value in bindings))
     integers = (ct.c_uint32 * (len(meta) + 1))(size, *meta)
     floats = (ct.c_float * max(len(scalars), 1))(*scalars)
     api = result._api
-    _check(api.q_run(name.encode(), buffers, integers, len(integers), floats, len(floats), size, group_size), api)
+    _check(api.q_run(name.encode(), buffers, integers, len(integers), floats, len(floats), size, group_size,
+                     len(extra_inputs), len(extra_outputs)), api)
     return result
 
 
@@ -217,6 +219,15 @@ def transpose(values: AppleStorage, shape: tuple, axes: tuple | None = None) -> 
     return _run("reindex", values.size, values, meta=(len(shape), *target, *(source_steps[axis] for axis in axes)))
 
 
+def _mps_matmul(left, right, rows, inner, columns, *, batch=1, transpose_left=False,
+                transpose_right=False, out=None, accumulate=False):
+    result = AppleStorage(size=batch * rows * columns) if out is None else out
+    api = result._api
+    _check(api.q_matmul(left._buffer, right._buffer, result._buffer, rows, inner, columns,
+                        batch, transpose_left, transpose_right, accumulate), api)
+    return result
+
+
 def matmul(left: AppleStorage, right: AppleStorage, left_shape: tuple, right_shape: tuple) -> AppleStorage:
     batches = broadcast_shape(left_shape[:-2], right_shape[:-2])
     left_shape = (1,) * (len(batches) + 2 - len(left_shape)) + left_shape
@@ -224,10 +235,9 @@ def matmul(left: AppleStorage, right: AppleStorage, left_shape: tuple, right_sha
     rows, inner, columns = left_shape[-2], left_shape[-1], right_shape[-1]
     left_steps = tuple(0 if size == 1 else step for size, step in zip(left_shape[:-2], strides(left_shape)[:-2], strict=True))
     right_steps = tuple(0 if size == 1 else step for size, step in zip(right_shape[:-2], strides(right_shape)[:-2], strict=True))
-    if not batches and rows and inner and columns and rows * inner * columns >= 4096:
-        result = AppleStorage(size=rows * columns)
-        _check(result._api.q_matmul(left._buffer, right._buffer, result._buffer, rows, inner, columns), result._api)
-        return result
+    if (left_shape[:-2] == right_shape[:-2] and prod(batches) > 0
+            and rows * inner * columns >= 4096):
+        return _mps_matmul(left, right, rows, inner, columns, batch=prod(batches))
     return _run("matrix_multiply", prod(batches) * rows * columns, left, right,
                 meta=(rows, columns, inner, len(batches), *batches, *left_steps, *right_steps))
 
@@ -263,11 +273,13 @@ def sgd_step(values: AppleStorage, gradient: AppleStorage, velocity: AppleStorag
 
 def adamw_step(values: AppleStorage, gradient: AppleStorage, average: AppleStorage, square_average: AppleStorage, *, step: int, learning_rate: float, betas: tuple, eps: float, weight_decay: float) -> tuple:
     beta1, beta2 = betas
-    average = _run("pointwise", values.size, average, gradient, meta=(10,), scalars=(beta1,))
-    square_average = _run("pointwise", values.size, square_average, square(gradient), meta=(10,), scalars=(beta2,))
-    result = _run("adamw_update", values.size, values, average, square_average,
-                  scalars=(learning_rate, 1 - beta1 ** step, 1 - beta2 ** step, eps, 1 - learning_rate * weight_decay))
-    return result, average, square_average
+    next_average = AppleStorage(size=values.size)
+    next_square = AppleStorage(size=values.size)
+    result = _run("adamw_update", values.size, values, gradient, average, extra_inputs=(square_average,),
+                  extra_outputs=(next_average, next_square),
+                  scalars=(learning_rate, beta1, beta2, 1 - beta1 ** step, 1 - beta2 ** step,
+                           eps, 1 - learning_rate * weight_decay))
+    return result, next_average, next_square
 
 
 
@@ -335,7 +347,16 @@ def cross_entropy_backward(gradient: AppleStorage, scores: AppleStorage, shape: 
 
 
 def global_norm(values: tuple) -> float:
-    return hypot(*(_run('vector_norm', 1, value, meta=(value.size,)).tolist()[0] for value in values))
+    groups = [min(256, (value.size + 1023) // 1024) for value in values]
+    total = scalar_sum(groups)
+    if not total:
+        return 0.0
+    partials = AppleStorage(size=total)
+    offset = 0
+    for value, count in zip(values, groups, strict=True):
+        _run("vector_norm", count, value, meta=(value.size, offset), group_size=256, out=partials)
+        offset += count
+    return hypot(*partials.tolist())
 
 
 def layer_norm(values: AppleStorage, weight: AppleStorage, bias: AppleStorage, width: int, eps: float) -> tuple:
@@ -484,11 +505,11 @@ def probabilities_backward(gradient: AppleStorage, amplitudes: AppleStorage, qub
 
 
 def add_into(target: AppleStorage, source: AppleStorage) -> None:
-    copy_into(target, add(target, source))
+    _run("pointwise", target.size, target, source, meta=(0,), out=target)
 
 
 def scale_into(target: AppleStorage, factor: float) -> None:
-    copy_into(target, scale(target, factor))
+    _run("pointwise", target.size, target, meta=(4,), scalars=(factor,), out=target)
 
 
 def apply_rotation(amplitudes: AppleStorage, qubits: int, wire: int, name: str, angle: AppleStorage, *, adjoint: bool = False, derivative: bool = False) -> AppleStorage:

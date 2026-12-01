@@ -4,15 +4,21 @@ from functools import partial
 from ...backends.device import get_backend
 from ...backends.storage import Storage
 from ..shape import broadcast_shape
-from ..types import Computation, Operand
+from ..types import Computation, Operand, Shape
+
+
+def _broadcast_operand(backend, operand: Operand, shape: Shape) -> Storage:
+    if operand.shape == shape:
+        return operand.storage
+    return backend.broadcast(operand.storage, operand.shape, shape)
 
 
 def _binary(left: Operand, right: Operand, operation: str, backward: Callable[[Storage, Operand, Operand], tuple[Storage, ...]]) -> Computation:
     """按输入设备广播，调用同名后端运算并绑定反向规则。"""
     backend = get_backend(left.storage, right.storage)
     shape = broadcast_shape(left.shape, right.shape)
-    a = backend.broadcast(left.storage, left.shape, shape)
-    b = backend.broadcast(right.storage, right.shape, shape)
+    a = _broadcast_operand(backend, left, shape)
+    b = _broadcast_operand(backend, right, shape)
     return getattr(backend, operation)(a, b), shape, partial(backward, left=left, right=right)
 
 
@@ -45,8 +51,8 @@ def _multiply_backward(gradient: Storage, left: Operand, right: Operand) -> tupl
     """两边分别接收 g*b、g*a，并还原广播。"""
     backend = get_backend(gradient.device)
     shape = broadcast_shape(left.shape, right.shape)
-    a = backend.broadcast(left.storage, left.shape, shape)
-    b = backend.broadcast(right.storage, right.shape, shape)
+    a = _broadcast_operand(backend, left, shape)
+    b = _broadcast_operand(backend, right, shape)
     return (backend.unbroadcast(backend.multiply(gradient, b), shape, left.shape),
             backend.unbroadcast(backend.multiply(gradient, a), shape, right.shape))
 
@@ -68,8 +74,8 @@ def _divide_backward(gradient: Storage, left: Operand, right: Operand) -> tuple[
     """两边分别接收 g/b、-g*a/b²，并还原广播。"""
     backend = get_backend(gradient.device)
     shape = broadcast_shape(left.shape, right.shape)
-    a = backend.broadcast(left.storage, left.shape, shape)
-    b = backend.broadcast(right.storage, right.shape, shape)
+    a = _broadcast_operand(backend, left, shape)
+    b = _broadcast_operand(backend, right, shape)
     ga = backend.divide(gradient, b)
     gb = backend.negate(backend.multiply(ga, backend.divide(a, b)))
     return backend.unbroadcast(ga, shape, left.shape), backend.unbroadcast(gb, shape, right.shape)
