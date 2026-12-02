@@ -15,6 +15,15 @@ def _limits(values: list[float]) -> tuple[float, float]:
     return low - margin, high + margin
 
 
+def _xticks(values: list[float], xmin: float, xmax: float) -> Iterable[float]:
+    if values and all(value.is_integer() for value in values):
+        first, last = int(min(values)), int(max(values))
+        # Choose an integer stride that fits at most six labels.
+        step = max(1, (last - first + 4) // 5)
+        return range(first + (-first % step), last + 1, step)
+    return [xmin + (xmax - xmin) * i / 5 for i in range(6)]
+
+
 class Plot:
     def __init__(self, title: str = "", xlabel: str = "", ylabel: str = "") -> None:
         self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
@@ -36,13 +45,18 @@ class Plot:
         left, top, width, height = 75, 55, 610, 260
         legends = [(index, series[3]) for index, series in enumerate(self.series) if series[3]]
         total_height = 385 + ((len(legends) + 2) // 3) * 24
-        xmin, xmax = _limits([value for _, x, _, _ in self.series for value in x])
+        xvalues = [value for _, x, _, _ in self.series for value in x]
+        xmin, xmax = _limits(xvalues)
         ymin, ymax = _limits([value for _, _, y, _ in self.series for value in y])
         body = text(360, 28, self.title, anchor="middle", size=18)
+        for value in _xticks(xvalues, xmin, xmax):
+            x = left + (value - xmin) * width / (xmax - xmin)
+            body += f'<path d="M{x:g},{top}V{top + height}" stroke="#e2e8f0" fill="none"/>'
+            label = str(value) if isinstance(value, int) else f"{value:.3g}"
+            body += text(x, top + height + 24, label, anchor="middle")
         for tick in range(6):
-            x, y = left + width * tick / 5, top + height - height * tick / 5
-            body += f'<path d="M{x:g},{top}V{top + height} M{left},{y:g}H{left + width}" stroke="#e2e8f0" fill="none"/>'
-            body += text(x, top + height + 24, f"{xmin + (xmax - xmin) * tick / 5:.3g}", anchor="middle")
+            y = top + height - height * tick / 5
+            body += f'<path d="M{left},{y:g}H{left + width}" stroke="#e2e8f0" fill="none"/>'
             body += text(left - 10, y + 4, f"{ymin + (ymax - ymin) * tick / 5:.3g}", anchor="end")
         body += f'<path d="M{left},{top}V{top + height}H{left + width}" stroke="#64748b" fill="none"/>'
         body += text(left + width / 2, top + height + 52, self.xlabel, anchor="middle")

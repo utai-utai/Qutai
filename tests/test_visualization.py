@@ -33,6 +33,20 @@ class VisualizationTests(unittest.TestCase):
             path = plot.save(Path(folder) / 'loss.svg')
             self.assertEqual(path.read_text(), content)
 
+    def test_plot_integer_x_labels_align_with_qubits_and_fractional_axes_keep_decimals(self):
+        qubits = [2, 4, 6, 8]
+        plot = Plot().scatter(qubits, [-1, -1.55, -2.15, -2.75]).line(qubits, [-1, -1.6, -2.2, -2.8])
+        root = ElementTree.fromstring(plot._repr_svg_())
+        labels = root.findall(SVG + 'text[@y="339"]')
+        self.assertEqual([t.text for t in labels], ['2', '4', '6', '8'])
+        for label, point in zip(labels, root.findall(SVG + 'circle'), strict=True):
+            self.assertAlmostEqual(float(label.get('x')), float(point.get('cx')), delta=0.01)
+
+        plot.line([2.5, 7.5], [-1, -2])
+        root = ElementTree.fromstring(plot._repr_svg_())
+        self.assertEqual([t.text for t in root.findall(SVG + 'text[@y="339"]')],
+                         ['1.7', '3.02', '4.34', '5.66', '6.98', '8.3'])
+
     def test_empty_and_constant_plots_have_finite_coordinates(self):
         for plot in (Plot(), Plot().line([], []), Plot().line([2, 2], [-5, -5])):
             with self.subTest(series=plot.series):
