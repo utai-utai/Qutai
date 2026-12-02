@@ -383,7 +383,16 @@ extern "C" __global__ void lm_route_pack(const I* indices,I* counts,I* ids,I* sl
 }
 extern "C" __global__ void lm_route_util(const I* counts,R* utilization,I n,I total){ITEM;utilization[i]=(R)counts[i]/total;}
 extern "C" __global__ void lm_route_aux(const R* probs,const R* utilization,R* out,I rows,I experts){
-    if(blockIdx.x||threadIdx.x)return;R total=0;for(I r=0;r<rows;r++)for(I e=0;e<experts;e++)total+=probs[r*experts+e]*utilization[e];out[0]=experts*total/rows;
+    if (blockIdx.x != 0) return;
+    __shared__ R partial[256];
+    R local = 0;
+    for (I row = threadIdx.x; row < rows; row += blockDim.x) {
+        for (I expert = 0; expert < experts; ++expert) {
+            local += probs[row * experts + expert] * utilization[expert];
+        }
+    }
+    R total = block_sum(local, partial);
+    if (threadIdx.x == 0) out[0] = experts * total / rows;
 }
 extern "C" __global__ void lm_route_backward(const R* g,const R* p,const R* w,const I* ids,const R* util,R* out,I n,I rows,I experts,I top_k,I auxiliary){
     ITEM;I r=i/experts,e=i%experts;R value=0,center=0;

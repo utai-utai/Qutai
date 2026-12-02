@@ -137,6 +137,25 @@ class CUDAMoETests(unittest.TestCase):
                 for x, y in zip(a.storage.tolist(), b.storage.tolist()):
                     self.assertLessEqual(abs(x - y), 2e-5 * (1 + abs(y)))
 
+    def test_gpu_auxiliary_loss_and_gradient_match_cpu_for_uneven_routes(self):
+        # 517 行让部分线程多处理一行，同时让第一个专家的负载明显更高。
+        rows, experts, top_k = 517, 5, 2
+        scores = [
+            ((row * 13 + expert * 7) % 37) / 7 + (3 if expert == 0 else 0)
+            for row in range(rows)
+            for expert in range(experts)
+        ]
+        for dtype, tol in (("float32", 2e-6), ("float64", 1e-11)):
+            with self.subTest(dtype=dtype):
+                ref = cpu_lm.routing(cpu_lm.cpu.storage(scores, dtype=dtype), rows, experts, top_k)
+                actual = cuda_lm.routing(cuda.storage(scores, dtype=dtype), rows, experts, top_k)
+                self.assertEqual(actual["counts"], ref["counts"])
+                self.assertAlmostEqual(actual["aux"].tolist()[0], ref["aux"][0], delta=tol)
+                grad = cuda_lm.routing_backward(cuda.storage([1.0], dtype=dtype), actual, auxiliary=True)
+                expected = cpu_lm.routing_backward(cpu_lm.cpu.storage([1.0], dtype=dtype), ref, auxiliary=True)
+                for a, b in zip(grad.tolist(), expected.tolist(), strict=True):
+                    self.assertAlmostEqual(a, b, delta=tol / rows)
+
     def test_gpu_route_pack_has_stable_token_slot_order_across_blocks(self):
         rows, experts, top_k = 517, 5, 3
         scores = [
