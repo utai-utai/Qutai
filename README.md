@@ -1,6 +1,5 @@
 <p align="center">
-  <a href="assets/figures/logo.png#gh-light-mode-only"><img src="assets/figures/logo.png#gh-light-mode-only" alt="Qutai" width="240"></a>
-  <a href="assets/figures/logo-dark.png#gh-dark-mode-only"><img src="assets/figures/logo-dark.png#gh-dark-mode-only" alt="Qutai" width="240"></a>
+  <img src="assets/figures/logo-adaptive.svg" alt="Qutai" width="240">
 </p>
 
 <p align="center">
