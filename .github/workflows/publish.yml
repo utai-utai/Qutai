@@ -59,19 +59,12 @@ jobs:
         run: |
           python -m pip install build twine
           python - <<'PYPI'
-          import re
           from pathlib import Path
 
           path = Path("README.md")
           text = path.read_text(encoding="utf-8")
           logo = "https://raw.githubusercontent.com/utai-utai/Qutai/main/assets/figures/logo.png"
-          text = re.sub(
-              r'^  <a href="assets/figures/logo\.png#gh-light-mode-only">.*</a>\n'
-              r'  <a href="assets/figures/logo-dark\.png#gh-dark-mode-only">.*</a>$',
-              f'  <img src="{logo}" alt="Qutai" width="240">',
-              text,
-              flags=re.MULTILINE,
-          )
+          text = text.replace('src="assets/figures/logo-adaptive.svg"', f'src="{logo}"')
           path.write_text(text, encoding="utf-8")
           PYPI
           python -m build
