@@ -10,6 +10,7 @@ dist/
 .ipynb_checkpoints/
 
 # Downloaded datasets and generated model files
+/examples/data/iris.csv
 /examples/data/mnist/
 /examples/*.json
 /examples/nn/regression.json
