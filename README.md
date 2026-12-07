@@ -2,21 +2,23 @@
 
 # Qutai
 
-从零实现的轻量计算 SDK，涵盖数值计算、神经网络与量子计算。无第三方 Python 运行依赖，支持 CPU、Apple GPU 和 NVIDIA CUDA。
+English · [简体中文](docs/README.zh-CN.md) · [日本語](docs/README.ja.md)
 
-[使用手册](https://qutai.yaoyuhan.com) · [示例教程](https://github.com/utai-utai/Qutai/blob/main/examples/README.md)
+Qutai is a lightweight Python SDK for numerical computing, neural networks, and quantum computing. It is built from scratch, has no third-party Python runtime dependencies, and supports CPU, Apple GPU, and NVIDIA CUDA.
 
-## 安装
+[User guide (Chinese)](https://qutai.yaoyuhan.com) · [Example notebooks (Chinese)](https://github.com/utai-utai/Qutai/blob/main/examples/README.md)
 
-需要 **Python 3.14+**。
+## Installation
+
+Requires **Python 3.14+**.
 
 ```bash
 pip install qutai
 ```
 
-## 快速开始
+## Quick start
 
-用普通列表创建 Tensor，完成计算后调用 `backward()` 求导：
+Create a tensor from a Python list and call `backward()` to compute its gradient.
 
 ```python
 from qutai import Tensor
@@ -29,37 +31,45 @@ print(loss.item())     # 14.0
 print(x.grad.tolist())  # [2.0, 4.0, 6.0]
 ```
 
-## 模块
+## Hybrid training
 
-| 入口 | 功能 |
+Put a two-qubit parameterized quantum circuit between two linear layers. One `loss.backward()` call computes gradients for both the classical weights and the quantum circuit parameters.
+
+<img src="assets/hybrid-training.svg" alt="Training MSE from one notebook run, falling from 0.3089 to 0.0045 over 50 epochs" width="620">
+
+[Hybrid training notebook](https://github.com/utai-utai/Qutai/blob/main/examples/quantum/hybrid.ipynb) · [QAOA](https://github.com/utai-utai/Qutai/blob/main/examples/quantum/qaoa.ipynb) · [VQE](https://github.com/utai-utai/Qutai/blob/main/examples/quantum/vqe.ipynb) · [Flow Matching with DiT](https://github.com/utai-utai/Qutai/blob/main/examples/lm/dit.ipynb) · [Language modeling](https://github.com/utai-utai/Qutai/blob/main/examples/lm/language_model.ipynb)
+
+Qutai also supports training Dense and Mixture-of-Experts (MoE) decoders.
+
+## Modules
+
+| API | What it covers |
 | --- | --- |
-| `Tensor`、`Stream` 与数学函数 | 张量运算、自动求导与批次数据流 |
-| `nn` | 网络层、损失函数、优化器与模型保存加载 |
-| `lm` | 字符语言模型、Dense / MoE Decoder、分词与训练 |
-| `generation` | Diffusion、Flow Matching 与 DiT |
-| `quantum` | 量子态、量子门、电路、测量与 QAOA |
-| `qnn` | 参数化量子电路 PQC，与经典网络组合训练 |
-| `visualization` | 曲线、表格、图片、网络结构、量子电路与 Bloch 球 |
+| `Tensor`, `Stream`, math functions | Tensor operations, automatic differentiation, and batching |
+| `nn` | Layers, losses, optimizers, and model serialization |
+| `lm` | Character-level language modeling, tokenization, and training |
+| `generation` | Diffusion, Flow Matching, and DiT |
+| `quantum` | Quantum states, gates, circuits, measurement, and QAOA |
+| `qnn` | Parameterized quantum circuits and hybrid training |
+| `visualization` | Plots, tables, images, network and circuit diagrams, and Bloch spheres |
 
-## 设备
+## Devices
 
-默认使用 CPU；在创建 Tensor、网络层或模型时传入 `device=` 即可选择设备，例如 `Tensor([1, 2, 3], device="apple")`、`nn.Model([...], device="cuda")`。模型会统一内部各层的设备。
+CPU is the default. Pass `device=` when creating a tensor, layer, or model to select a backend. A model places its layers on the same device.
 
-| `device` | 运行要求 | 默认精度（实数 / 复数） |
+| Device | Requirements | Default real / complex dtype |
 | --- | --- | --- |
-| `"cpu"` | 无需额外配置 | float64 / complex128 |
-| `"apple"` | Apple Silicon、macOS 13+、Xcode Command Line Tools | float32 / complex64 |
-| `"cuda"` | Windows 或 Linux、NVIDIA 驱动、含 NVRTC 的 CUDA Toolkit | float32 / complex64 |
+| `"cpu"` | No extra setup | `float64` / `complex128` |
+| `"apple"` | Apple silicon, macOS 13+, and Xcode Command Line Tools | `float32` / `complex64` |
+| `"cuda"` | Windows or Linux, NVIDIA driver, and CUDA Toolkit with NVRTC | `float32` / `complex64` |
 
-Apple 后端首次使用时自动编译桥接库。通常无需设置 `dtype`，有特殊需求时可显式指定。
+The Apple backend builds its native bridge on first use.
 
-## 源码开发
+## Development
 
-在项目根目录安装并运行测试：
+From the repository root:
 
 ```bash
 python -m pip install -e .
 python -m unittest discover -s tests
 ```
-
-教程从回归、分类逐步介绍卷积网络、Transformer、语言模型、图像生成与量子计算。

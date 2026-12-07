@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="288" viewBox="0 0 660 288" role="img" aria-labelledby="title desc">
+  <title id="title">Hybrid quantum–classical training loss</title>
+  <desc id="desc">Recorded training MSE over 50 epochs from one run of the Qutai hybrid notebook. Loss starts at 0.3089 and ends at 0.0045.</desc>
+  <rect x="1" y="1" width="658" height="286" rx="14" fill="#f8fafc" stroke="#cad7e4" stroke-width="2"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="28" y="37" fill="#162338" font-size="23" font-weight="700">Hybrid quantum–classical training</text>
+    <text x="28" y="61" fill="#526278" font-size="14">Linear → 2-qubit PQC → Linear · one notebook run</text>
+    <text x="27" y="86" fill="#526278" font-size="13" font-weight="600">MSE</text>
+  <path d="M76 224.00H620" stroke="#dce6ef"/>
+  <text x="64" y="224.00" dy=".34em" text-anchor="end" fill="#526278" font-size="13">0.0</text>
+  <path d="M76 182.13H620" stroke="#dce6ef"/>
+  <text x="64" y="182.13" dy=".34em" text-anchor="end" fill="#526278" font-size="13">0.1</text>
+  <path d="M76 140.25H620" stroke="#dce6ef"/>
+  <text x="64" y="140.25" dy=".34em" text-anchor="end" fill="#526278" font-size="13">0.2</text>
+  <path d="M76 98.38H620" stroke="#dce6ef"/>
+  <text x="64" y="98.38" dy=".34em" text-anchor="end" fill="#526278" font-size="13">0.3</text>
+    <path d="M76 90V224H620" fill="none" stroke="#8597ab" stroke-width="1.1"/>
+    <polygon points="76,224 76.00,94.65 87.10,101.35 98.20,106.62 109.31,111.61 120.41,116.09 131.51,119.98 142.61,123.33 153.71,126.26 164.82,128.94 175.92,131.50 187.02,133.97 198.12,136.44 209.22,138.99 220.33,141.84 231.43,145.02 242.53,148.75 253.63,153.06 264.73,157.92 275.84,163.24 286.94,168.93 298.04,174.88 309.14,180.99 320.24,187.15 331.35,193.22 342.45,198.96 353.55,204.15 364.65,208.63 375.76,212.23 386.86,214.91 397.96,216.67 409.06,217.72 420.16,218.18 431.27,218.35 442.37,218.43 453.47,218.51 464.57,218.77 475.67,219.14 486.78,219.60 497.88,220.23 508.98,220.90 520.08,221.57 531.18,222.16 542.29,222.58 553.39,222.74 564.49,222.66 575.59,222.41 586.69,222.12 597.80,221.91 608.90,221.91 620.00,222.12 620,224" fill="#dceefe"/>
+    <polyline points="76.00,94.65 87.10,101.35 98.20,106.62 109.31,111.61 120.41,116.09 131.51,119.98 142.61,123.33 153.71,126.26 164.82,128.94 175.92,131.50 187.02,133.97 198.12,136.44 209.22,138.99 220.33,141.84 231.43,145.02 242.53,148.75 253.63,153.06 264.73,157.92 275.84,163.24 286.94,168.93 298.04,174.88 309.14,180.99 320.24,187.15 331.35,193.22 342.45,198.96 353.55,204.15 364.65,208.63 375.76,212.23 386.86,214.91 397.96,216.67 409.06,217.72 420.16,218.18 431.27,218.35 442.37,218.43 453.47,218.51 464.57,218.77 475.67,219.14 486.78,219.60 497.88,220.23 508.98,220.90 520.08,221.57 531.18,222.16 542.29,222.58 553.39,222.74 564.49,222.66 575.59,222.41 586.69,222.12 597.80,221.91 608.90,221.91 620.00,222.12" fill="none" stroke="#1469a8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="76.00" cy="94.65" r="4.4" fill="#1469a8" stroke="white" stroke-width="1.5"/>
+    <text x="90" y="92" fill="#164a73" font-size="13" font-weight="700">0.3089</text>
+    <circle cx="620.00" cy="222.12" r="4.4" fill="#1469a8" stroke="white" stroke-width="1.5"/>
+    <text x="616" y="203" text-anchor="end" fill="#164a73" font-size="13" font-weight="700">0.0045</text>
+  <text x="76.00" y="246" text-anchor="middle" fill="#526278" font-size="13">1</text>
+  <text x="175.92" y="246" text-anchor="middle" fill="#526278" font-size="13">10</text>
+  <text x="286.94" y="246" text-anchor="middle" fill="#526278" font-size="13">20</text>
+  <text x="397.96" y="246" text-anchor="middle" fill="#526278" font-size="13">30</text>
+  <text x="508.98" y="246" text-anchor="middle" fill="#526278" font-size="13">40</text>
+  <text x="620.00" y="246" text-anchor="middle" fill="#526278" font-size="13">50</text>
+    <text x="348" y="269" text-anchor="middle" fill="#526278" font-size="13" font-weight="600">Epoch</text>
+  </g>
+</svg>
