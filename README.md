@@ -1,8 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/figures/logo-dark.png">
-    <img src="assets/figures/logo.png" alt="Qutai" width="240">
-  </picture>
+  <a href="assets/figures/logo.png#gh-light-mode-only"><img src="assets/figures/logo.png#gh-light-mode-only" alt="Qutai" width="240"></a>
+  <a href="assets/figures/logo-dark.png#gh-dark-mode-only"><img src="assets/figures/logo-dark.png#gh-dark-mode-only" alt="Qutai" width="240"></a>
 </p>
 
 <p align="center">
