@@ -1,22 +1,35 @@
-<p align="center"><img src="logo.png" alt="Qutai" width="240"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/figures/logo-dark.png">
+    <img src="assets/figures/logo.png" alt="Qutai" width="240">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/qutai/"><img src="https://img.shields.io/pypi/v/qutai?label=PyPI&amp;color=007ec6" alt="Qutai version on PyPI"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpypi.org%2Fpypi%2Fqutai%2Fjson&amp;query=%24.info.requires_python&amp;label=Python&amp;color=3776ab" alt="Python version required by Qutai"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2c855c" alt="MIT License"></a>
+</p>
 
 # Qutai
 
-从零实现的轻量计算 SDK，涵盖数值计算、神经网络与量子计算。无第三方 Python 运行依赖，支持 CPU、Apple GPU 和 NVIDIA CUDA。
+English · [简体中文](assets/docs/README.zh-CN.md) · [日本語](assets/docs/README.ja.md)
 
-[使用手册](https://qutai.yaoyuhan.com) · [示例教程](https://github.com/utai-utai/Qutai/blob/main/examples/README.md)
+Qutai is a lightweight Python SDK for numerical computing, neural networks, and quantum computing. It is built from scratch, has no third-party Python runtime dependencies, and supports CPU, Apple GPU, and NVIDIA CUDA.
 
-## 安装
+[User guide](https://qutai.yaoyuhan.com/en/index.html)
 
-需要 **Python 3.14+**。
+## Installation
+
+Requires **Python 3.14+**.
 
 ```bash
 pip install qutai
 ```
 
-## 快速开始
+## Quick start
 
-用普通列表创建 Tensor，完成计算后调用 `backward()` 求导：
+Create a tensor from a Python list and call `backward()` to compute its gradient.
 
 ```python
 from qutai import Tensor
@@ -29,37 +42,32 @@ print(loss.item())     # 14.0
 print(x.grad.tolist())  # [2.0, 4.0, 6.0]
 ```
 
-## 模块
+## Modules
 
-| 入口 | 功能 |
+| API | What it covers |
 | --- | --- |
-| `Tensor`、`Stream` 与数学函数 | 张量运算、自动求导与批次数据流 |
-| `nn` | 网络层、损失函数、优化器与模型保存加载 |
-| `lm` | 字符语言模型、Dense / MoE Decoder、分词与训练 |
-| `generation` | Diffusion、Flow Matching 与 DiT |
-| `quantum` | 量子态、量子门、电路、测量与 QAOA |
-| `qnn` | 参数化量子电路 PQC，与经典网络组合训练 |
-| `visualization` | 曲线、表格、图片、网络结构、量子电路与 Bloch 球 |
+| `Tensor`, `Stream`, math functions | Tensor operations, automatic differentiation, and batching |
+| `nn` | Layers, losses, optimizers, and model serialization |
+| `lm` | Character-level language modeling, tokenization, and training |
+| `generation` | Diffusion, Flow Matching, and DiT |
+| `quantum` | Quantum states, gates, circuits, measurement, and QAOA |
+| `qnn` | Parameterized quantum circuits and hybrid training |
+| `visualization` | Plots, tables, images, network and circuit diagrams, and Bloch spheres |
 
-## 设备
+## Devices
 
-默认使用 CPU；在创建 Tensor、网络层或模型时传入 `device=` 即可选择设备，例如 `Tensor([1, 2, 3], device="apple")`、`nn.Model([...], device="cuda")`。模型会统一内部各层的设备。
+CPU is the default. Pass `device=` when creating a tensor, layer, or model to select a backend. A model places its layers on the same device.
 
-| `device` | 运行要求 | 默认精度（实数 / 复数） |
+| Device | Requirements | Default real / complex dtype |
 | --- | --- | --- |
-| `"cpu"` | 无需额外配置 | float64 / complex128 |
-| `"apple"` | Apple Silicon、macOS 13+、Xcode Command Line Tools | float32 / complex64 |
-| `"cuda"` | Windows 或 Linux、NVIDIA 驱动、含 NVRTC 的 CUDA Toolkit | float32 / complex64 |
+| `"cpu"` | No extra setup | `float64` / `complex128` |
+| `"apple"` | Apple silicon, macOS 13+, and Xcode Command Line Tools | `float32` / `complex64` |
+| `"cuda"` | Windows or Linux, NVIDIA driver, and CUDA Toolkit with NVRTC | `float32` / `complex64` |
 
-Apple 后端首次使用时自动编译桥接库。通常无需设置 `dtype`，有特殊需求时可显式指定。
+The Apple backend builds its native bridge on first use.
 
-## 源码开发
+## Case studies
 
-在项目根目录安装并运行测试：
+<img src="assets/figures/case-studies.jpg" alt="A generated galaxy, a QAOA graph cut, two faces with 98 predicted landmarks each, a satellite image, a generated piano roll, an H₂ energy curve from VQE, and an MoE expert-routing heatmap." width="960">
 
-```bash
-python -m pip install -e .
-python -m unittest discover -s tests
-```
-
-教程从回归、分类逐步介绍卷积网络、Transformer、语言模型、图像生成与量子计算。
+[Galaxy generation](https://qutai.yaoyuhan.com/en/cases/diffusion/flow-galaxy.html) · [QAOA MaxCut](https://qutai.yaoyuhan.com/en/cases/quantum/qaoa-maxcut.html) · [Molecular VQE](https://qutai.yaoyuhan.com/en/cases/quantum/vqe-molecular.html) · [MoE routing](https://qutai.yaoyuhan.com/en/cases/language/lm-moe.html) · [Face landmarks](https://qutai.yaoyuhan.com/en/cases/vision/face-landmarks.html) · [Land-cover classification](https://qutai.yaoyuhan.com/en/cases/quantum/pqc-landcover.html) · [Piano generation](https://qutai.yaoyuhan.com/en/cases/diffusion/flow-piano.html)
