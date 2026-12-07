@@ -11,9 +11,11 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-2c855c" alt="MIT 许可证"></a>
 </p>
 
-# Qutai
+<p align="center">
+  <a href="../../README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a>
+</p>
 
-[English](../../README.md) · 简体中文 · [日本語](README.ja.md)
+# Qutai
 
 从零实现的轻量 Python 计算 SDK，涵盖数值计算、神经网络与量子计算。无第三方 Python 运行依赖，支持 CPU、Apple GPU 和 NVIDIA CUDA。
 

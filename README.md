@@ -11,9 +11,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2c855c" alt="MIT License"></a>
 </p>
 
-# Qutai
+<p align="center">
+  <strong>English</strong> · <a href="assets/docs/README.zh-CN.md">简体中文</a> · <a href="assets/docs/README.ja.md">日本語</a>
+</p>
 
-English · [简体中文](assets/docs/README.zh-CN.md) · [日本語](assets/docs/README.ja.md)
+# Qutai
 
 Qutai is a lightweight Python SDK for numerical computing, neural networks, and quantum computing. It is built from scratch, has no third-party Python runtime dependencies, and supports CPU, Apple GPU, and NVIDIA CUDA.
 

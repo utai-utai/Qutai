@@ -11,9 +11,11 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-2c855c" alt="MIT ライセンス"></a>
 </p>
 
-# Qutai
+<p align="center">
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong>
+</p>
 
-[English](../../README.md) · [简体中文](README.zh-CN.md) · 日本語
+# Qutai
 
 Qutai は、数値計算、ニューラルネットワーク、量子計算向けの軽量な Python SDK です。ゼロから実装されており、実行時に外部の Python パッケージを必要としません。CPU、Apple GPU、NVIDIA CUDA に対応しています。
 
