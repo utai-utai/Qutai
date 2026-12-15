@@ -46,9 +46,8 @@ print(x.grad.tolist())  # [2.0, 4.0, 6.0]
 | 入口 | 功能 |
 | --- | --- |
 | `Tensor`、`Stream` 与数学函数 | 张量运算、自动求导与批次数据流 |
-| [`Categorical`、`Normal`](rl.md) | 离散分布与正态分布、采样、对数概率和熵 |
 | `nn` | 网络层、损失函数、优化器与模型保存加载 |
-| [`rl`](rl.md) | 经验缓冲、回报、优势，以及 REINFORCE、DQN、Double DQN、PPO 和 GRPO 的损失计算 |
+| `rl` | 经验缓冲、回报、优势，以及 REINFORCE、DQN、Double DQN、PPO 和 GRPO 的损失计算 |
 | `lm` | 字符语言模型、分词与训练 |
 | `generation` | Diffusion、Flow Matching 与 DiT |
 | `quantum` | 量子态、量子门、电路、测量与 QAOA |
