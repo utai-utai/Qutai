@@ -7,7 +7,7 @@ from ..backends.device import default_dtype, get_backend, transfer
 from ..backends.storage import Storage
 from . import grad as autograd
 from . import operations
-from .shape import flatten, infer_shape, normalize_axis, unflatten
+from .shape import flatten, flatten_indices, infer_shape, normalize_axis, unflatten
 from .types import Backward, Computation, Data, Index, Indices, IntegerData, Result, Shape
 
 
@@ -152,6 +152,17 @@ class Tensor:
     def square(self) -> Tensor:
         return _result(operations.square(self), (self,))
 
+    def clip(self, minimum: float | None = None, maximum: float | None = None) -> Tensor:
+        """逐元素限制到给定范围，两端点处梯度沿原值传递。"""
+        return _result(operations.clip(self, minimum, maximum), (self,))
+
+    def masked_fill(self, mask: Data | Tensor, value: float) -> Tensor:
+        """将掩码非零的位置替换为常量，掩码可广播到当前形状。"""
+        return _result(operations.masked_fill(self, _as_tensor(mask, self), value), (self,))
+
+    def log_softmax(self, axis: int = -1) -> Tensor:
+        return _result(operations.log_softmax(self, axis), (self,))
+
     def exp(self) -> Tensor:
         return _result(operations.exp(self), (self,))
 
@@ -183,6 +194,10 @@ class Tensor:
         if values is self.storage: return self
         rule = partial(_to_backward, device=self.device, dtype=self.dtype)
         return autograd.record(Tensor(values, shape=self.shape), (self,), rule)
+
+    def detach(self) -> Tensor:
+        """共享当前存储，切断计算图。如需独立快照，可再调用 to(copy=True)。"""
+        return Tensor(self.storage, shape=self.shape)
 
     def zero_grad(self) -> None:
         """清除此前保存的梯度。"""
@@ -372,6 +387,27 @@ def embedding(indices: IntegerData, weight: Data | Tensor) -> Result | Tensor:
     """用整数编号查权重表，保留编号的形状并在末尾增加特征轴。"""
     tensor = _as_tensor(weight)
     return _output(_result(operations.embedding(indices, tensor), (tensor,)), weight)
+
+
+def gather_last(data: Data | Tensor, indices: IntegerData | Tensor) -> Result | Tensor:
+    """为每一行选取最后一轴上的一个元素，保留所有前导轴。"""
+    if isinstance(indices, Tensor):
+        tensor = _as_tensor(data, indices)
+        shape = indices.shape
+        numbers = indices.storage.tolist()
+        if any(not value.is_integer() for value in numbers):
+            raise ValueError("编号必须是整数")
+        identifiers = [int(value) for value in numbers]
+    else:
+        tensor = _as_tensor(data)
+        shape, identifiers = infer_shape(indices), flatten_indices(indices)
+    result = operations.gather_last(tensor, identifiers, shape)
+    return _output(_result(result, (tensor,)), data, indices)
+
+
+def log_softmax(data: Data | Tensor, axis: int = -1) -> Result | Tensor:
+    """沿指定轴直接计算对数概率，避免先取指数再取对数造成下溢。"""
+    return _output(_as_tensor(data).log_softmax(axis), data)
 
 
 def softmax(data: Data | Tensor, axis: int = -1) -> Result | Tensor:

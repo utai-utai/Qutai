@@ -46,7 +46,9 @@ print(x.grad.tolist())  # [2.0, 4.0, 6.0]
 | API | 主な機能 |
 | --- | --- |
 | `Tensor`、`Stream`、数学関数 | テンソル演算、自動微分、バッチ処理 |
+| [`Categorical`、`Normal`](rl.md) | カテゴリ分布と正規分布、サンプリング、対数確率、エントロピー |
 | `nn` | ネットワーク層、損失関数、オプティマイザー、モデルの保存と読み込み |
+| [`rl`](rl.md) | 経験バッファ、収益、アドバンテージ、REINFORCE、DQN、Double DQN、PPO、GRPO の損失計算 |
 | `lm` | 文字単位の言語モデル、トークン化、学習 |
 | `generation` | Diffusion、Flow Matching、DiT |
 | `quantum` | 量子状態、量子ゲート、量子回路、測定、QAOA |

@@ -1,15 +1,11 @@
 from collections.abc import Callable, Iterator
-from math import cos, pi, prod, sqrt
+from math import cos, pi, sqrt
 from random import Random
 
 from ..core.context import set_recording, set_training
+from ..core.probability import _standard_normal as normal
 from ..core.tensor import Tensor
 from ..core.types import Shape
-
-
-def normal(shape: Shape, random: Random, like: Tensor | None = None) -> Tensor:
-    """使用调用者的局部随机状态，返回不记录梯度的高斯噪声。"""
-    return Tensor([random.gauss(0.0, 1.0) for _ in range(prod(shape))], shape=shape, device=None if like is None else like.device, dtype=None if like is None else like.dtype)
 
 
 def _cosine(time: float) -> float:

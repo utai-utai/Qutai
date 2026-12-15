@@ -198,6 +198,26 @@ def square(values: AppleStorage) -> AppleStorage:
     return _run("pointwise", values.size, values, meta=(6,))
 
 
+def all_valid(values: AppleStorage, condition: str) -> bool:
+    mode = ("finite", "positive", "nonnegative", "logits", "binary").index(condition)
+    invalid = full(1, dtype="int64")
+    _run("check_values", values.size, values, meta=(mode,), out=invalid)
+    return invalid.tolist()[0] == 0
+
+
+def zero_mask(values: AppleStorage) -> AppleStorage:
+    return _run("pointwise", values.size, values, meta=(10,))
+
+
+def masked_fill(values: AppleStorage, mask: AppleStorage, value: float) -> AppleStorage:
+    return _run("pointwise", values.size, values, mask, meta=(11,), scalars=(value,))
+
+
+def clip(values: AppleStorage, low: float, high: float, *, gradient: AppleStorage | None = None) -> AppleStorage:
+    return _run("pointwise", values.size, values, gradient,
+                meta=(12 if gradient is None else 13,), scalars=(low, high))
+
+
 def relu(values: AppleStorage) -> AppleStorage:
     return _run("pointwise", values.size, values, meta=(7,))
 
@@ -328,8 +348,10 @@ def concatenate(values: tuple, shapes: tuple, axis: int = 0) -> AppleStorage:
     return result
 
 
-def softmax(values: AppleStorage, shape: tuple, axis: int) -> AppleStorage:
-    return _run('row_softmax', values.size, values, meta=(shape[axis], prod(shape[axis+1:])))
+def softmax(values: AppleStorage, shape: tuple, axis: int, *, logarithmic: bool = False) -> AppleStorage:
+    width, stride = shape[axis], prod(shape[axis + 1:])
+    return _run("row_softmax", values.size // width, values, meta=(width, stride, int(logarithmic)),
+                group_size=256, out=AppleStorage(size=values.size))
 
 
 def argmax(values: AppleStorage, shape: tuple, axis: int | None = None) -> list[int]:

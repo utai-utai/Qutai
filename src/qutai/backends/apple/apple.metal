@@ -16,6 +16,10 @@ kernel void pointwise(device const float *a [[buffer(0)]], device const float *b
         case 7: out[i] = max(a[i], 0.0f); break;
         case 8: out[i] = b[i] > 0 ? a[i] : 0; break;
         case 9: out[i] = f[0]; break;
+        case 10: out[i] = a[i] == 0 ? 1 : 0; break;
+        case 11: out[i] = b[i] != 0 ? f[0] : a[i]; break;
+        case 12: out[i] = clamp(a[i], f[0], f[1]); break;
+        case 13: out[i] = a[i] >= f[0] && a[i] <= f[1] ? b[i] : 0; break;
     }
 }
 
@@ -111,12 +115,16 @@ kernel void concat_wide(device const uint2 *a [[buffer(0)]], device uint2 *out [
     out[(i/p[1])*p[2] + p[3] + i%p[1]] = a[i];
 }
 
-kernel void row_softmax(device const float *a [[buffer(0)]], device float *out [[buffer(3)]], constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
-    uint count=p[1], inner=p[2], base=(i/(count*inner))*count*inner+i%inner;
-    float largest=-INFINITY, total=0;
-    for (uint k=0; k<count; ++k) largest=max(largest,a[base+k*inner]);
-    for (uint k=0; k<count; ++k) total+=exp(a[base+k*inner]-largest);
-    out[i]=exp(a[i]-largest)/total;
+// Validate real values by their IEEE bits even under Metal fast math.
+kernel void check_values(device const float *values [[buffer(0)]], device atomic_uint *invalid [[buffer(3)]],
+                         constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    uint bits = as_type<uint>(values[i]);
+    bool valid = (bits & 0x7fffffffu) < 0x7f800000u;
+    if (p[1] == 1) valid = valid && values[i] > 0;
+    if (p[1] == 2) valid = valid && values[i] >= 0;
+    if (p[1] == 3) valid = valid || bits == 0xff800000u;
+    if (p[1] == 4) valid = (bits & 0x7fffffffu) == 0 || bits == 0x3f800000u;
+    if (!valid) atomic_store_explicit(invalid, 1u, memory_order_relaxed);
 }
 
 kernel void row_argmax(device const float *a [[buffer(0)]], device long *out [[buffer(3)]], constant uint *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
@@ -151,6 +159,27 @@ inline T row_reduce(T value, threadgroup T *scratch, uint lane) {
     T result = scratch[0];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     return result;
+}
+
+kernel void row_softmax(device const float *a [[buffer(0)]], device float *out [[buffer(3)]],
+                        constant uint *p [[buffer(4)]], uint row [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_threadgroup]]) {
+    uint width = p[1], stride = p[2], base = (row / stride) * width * stride + row % stride;
+    threadgroup float scratch[256];
+    float peak = -INFINITY;
+    for (uint k = lane; k < width; k += 256)
+        peak = max(peak, a[base + k * stride]);
+    peak = row_reduce<true>(peak, scratch, lane);
+    float total = 0;
+    for (uint k = lane; k < width; k += 256)
+        total += exp(a[base + k * stride] - peak);
+    total = row_reduce<false>(total, scratch, lane);
+    float logTotal = p[3] ? log(total) : 0;
+    for (uint k = lane; k < width; k += 256) {
+        uint i = base + k * stride;
+        float shifted = a[i] - peak;
+        out[i] = p[3] ? shifted - logTotal : exp(shifted) / total;
+    }
 }
 
 kernel void vector_norm(device const float *data [[buffer(0)]], device float *out [[buffer(3)]],

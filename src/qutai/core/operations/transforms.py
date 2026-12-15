@@ -24,6 +24,20 @@ def embedding(indices: IntegerData, weight: Operand) -> Computation:
     return values, (*shape, features), partial(_select_backward, positions=positions, size=weight.size)
 
 
+def gather_last(data: Operand, identifiers: list[int], shape: Shape) -> Computation:
+    """将最后一轴的编号转换为平铺位置，复用索引的反向散射。"""
+    if not data.shape or not data.shape[-1]:
+        raise ValueError("按行取值需要非空的最后一轴")
+    if shape != data.shape[:-1]:
+        raise ValueError("编号形状应与最后一轴以外的形状相同")
+    width = data.shape[-1]
+    if any(not 0 <= index < width for index in identifiers):
+        raise IndexError("编号超出最后一轴的范围")
+    positions = [row * width + index for row, index in enumerate(identifiers)]
+    result = get_backend(data.storage).gather(data.storage, positions)
+    return result, data.shape[:-1], partial(_select_backward, positions=positions, size=data.size)
+
+
 def select(data: Operand, index: Index) -> Computation:
     """按索引读取数据；反向时将梯度加回原来的位置。"""
     shape, steps, offset = index_layout(data.shape, index)

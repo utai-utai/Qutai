@@ -15,6 +15,22 @@ def softmax(data: Operand, axis: int = -1) -> Computation:
     return values, data.shape, partial(_softmax_backward, probabilities=values, shape=data.shape, axis=axis)
 
 
+def log_softmax(data: Operand, axis: int = -1) -> Computation:
+    axis = normalize_axis(axis, len(data.shape))
+    if not data.shape[axis]: raise ValueError("LogSoftmax 的计算轴不能没有元素")
+    backend = get_backend(data.storage)
+    values = backend.softmax(data.storage, data.shape, axis, logarithmic=True)
+    return values, data.shape, partial(_log_softmax_backward, logs=values, shape=data.shape, axis=axis)
+
+
+def _log_softmax_backward(gradient: Storage, logs: Storage, shape: Shape, axis: int) -> tuple[Storage, ...]:
+    """沿归一化轴计算 g - exp(log_p) * sum(g)。"""
+    backend = get_backend(gradient)
+    totals = backend.sum(gradient, shape, axis)
+    totals = backend.broadcast(totals, reduced_shape(shape, axis, keepdims=True), shape)
+    return (backend.subtract(gradient, backend.multiply(backend.exp(logs), totals)),)
+
+
 def _softmax_backward(gradient: Storage, probabilities: Storage, shape: Shape, axis: int) -> tuple[Storage, ...]:
     """输入梯度为 p * (g - sum(g * p))，求和沿同一个轴进行。"""
     backend = get_backend(gradient.device)

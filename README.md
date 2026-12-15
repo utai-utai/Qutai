@@ -46,7 +46,9 @@ print(x.grad.tolist())  # [2.0, 4.0, 6.0]
 | API | What it covers |
 | --- | --- |
 | `Tensor`, `Stream`, math functions | Tensor operations, automatic differentiation, and batching |
+| [`Categorical`, `Normal`](assets/docs/rl.md) | Discrete and continuous distributions, sampling, log probabilities, and entropy |
 | `nn` | Layers, losses, optimizers, and model serialization |
+| [`rl`](assets/docs/rl.md) | Replay and rollout buffers, returns, advantages, and losses for REINFORCE, DQN, Double DQN, PPO, and GRPO |
 | `lm` | Character-level language modeling, tokenization, and training |
 | `generation` | Diffusion, Flow Matching, and DiT |
 | `quantum` | Quantum states, gates, circuits, measurement, and QAOA |

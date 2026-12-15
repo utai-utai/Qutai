@@ -1,8 +1,8 @@
 # Qutai 入门教程
 
-先在项目根目录执行 `python -m pip install -e .`，再在 PyCharm 中用同一个 Python 环境打开 Notebook，**将 Notebook 工作目录设为项目根目录**。数据导入统一使用 `from examples.data.data import ...`，无需每本重复修改 sys.path。
+先在项目根目录执行 `python -m pip install -e .`，再在 PyCharm 中用同一个 Python 环境打开 Notebook，**将 Notebook 工作目录设为项目根目录**。公共模块从 `examples.data` 导入，无需每本重复修改 sys.path。
 
-第一格只需指定 `device = "apple"`。CPU 或 NVIDIA GPU 分别改成 `"cpu"`、`"cuda"`；实数与量子态的精度由设备自动选择，不用再设置 dtype。模型和数据流在创建时传入 `device=device`。教程不固定随机种子，重新运行时初始化、批次顺序和结果会变化。
+第一格只需指定 `device = "apple"`。CPU 或 NVIDIA GPU 分别改成 `"cpu"`、`"cuda"`；实数与量子态的精度由设备自动选择，不用再设置 dtype。模型和数据流在创建时传入 `device=device`。强化学习案例固定随机种子，便于比较两种策略。其他教程的初始化、批次顺序和结果可能随运行变化。
 
 修改 SDK 源码后，请重启 Notebook 内核并从第一格重新运行；只重跑 import 不会加载已导入模块的新代码。
 
@@ -18,6 +18,8 @@
 | lm | [ViT](lm/vit.ipynb) | 把 MNIST 切成 patch 交给 Transformer |
 | lm | [语言模型](lm/language_model.ipynb) | 字符编号、下一字预测与续写 |
 | lm | [DiT](lm/dit.ipynb) | 图片 patch、时间与生成过程 |
+| rl | [REINFORCE](rl/reinforce.ipynb) | 从整局的折扣回报学习倒立摆的动作概率 |
+| rl | [DQN](rl/dqn.ipynb) | 用经验回放与目标网络估计两个动作的价值 |
 | quantum | [Bell 态](quantum/bell.ipynb) | 门、电路、概率、采样和 Bloch 球 |
 | quantum | [混合网络](quantum/hybrid.ipynb) | 把 PQC 当成 nn.Model 中的普通一层 |
 | quantum | [VQE](quantum/vqe.ipynb) | 优化电路参数，让能量降低 |
@@ -26,7 +28,7 @@
 
 ## 一套训练写法
 
-有数据的教程都用同一个循环；DiT 的批次额外包含时间 `times`：
+使用数据集的教程都用同一个循环；DiT 的批次额外包含时间 `times`：
 
 ```python
 for epoch in range(epochs):
@@ -43,6 +45,8 @@ for epoch in range(epochs):
 教学模型和数据量较小，用于理解完整流程；识别准确率、续写与生成效果随训练量和随机初始化变化。只有回归教程保存模型到当前工作目录的 `regression.json`；文件不存在时自动创建。其余教程结束于预测或图表。
 
 ## 数据
+
+两个强化学习案例共用 [CartPole](data/physical.py)。在 Notebook 中用 `from examples.data.physical import CartPole` 导入，直接与环境交互获取样本。
 
 [数据读取](data/data.py) 集中处理 [Iris CSV](data/iris.csv) 和 MNIST；Notebook 只取数据、组织 Stream，不展开下载和解压代码。MNIST 首次自动下载，之后读取 `examples/data/mnist` 缓存。图片按需转成 Tensor，无需图像、数据集或绘图库。
 

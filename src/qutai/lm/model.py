@@ -4,6 +4,7 @@ from random import Random
 
 from ..core.context import set_recording, set_training
 from ..core.migration import move
+from ..core.probability import _categorical_samples
 from ..core.tensor import Tensor
 from ..core.types import IntegerData, LayerLike
 from ..nn.cache import KVCache
@@ -97,7 +98,7 @@ class Model:
                 candidates = sorted(range(self.tokenizer.size), key=scores.__getitem__, reverse=True)[:top_k]
                 maximum = scores[candidates[0]]
                 weights = [exp((scores[index] - maximum) / temperature) for index in candidates]
-                next_token = random.choices(candidates, weights=weights)[0]
+                next_token = candidates[_categorical_samples(weights, random)[0]]
             tokens.append(next_token)
         return self.tokenizer.decode(tokens)
 

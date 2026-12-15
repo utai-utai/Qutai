@@ -25,7 +25,7 @@ __device__ real row_reduce(real value, bool maximum=false) {
     return value;
 }
 
-extern "C" __global__ void softmax_rows(real* out,const real* x,index_t groups,index_t width,index_t inner) {
+extern "C" __global__ void softmax_rows(real* out,const real* x,index_t groups,index_t width,index_t inner,index_t logarithmic) {
     index_t start=(index_t)blockIdx.x*width;
     real peak=-(real)__int_as_float(0x7f800000);
     for(index_t k=threadIdx.x;k<width;k+=256) peak=fmax(peak,x[start+k]);
@@ -33,7 +33,11 @@ extern "C" __global__ void softmax_rows(real* out,const real* x,index_t groups,i
     real total=0;
     for(index_t k=threadIdx.x;k<width;k+=256) total+=exp(x[start+k]-peak);
     total=row_reduce(total);
-    for(index_t k=threadIdx.x;k<width;k+=256) out[start+k]=exp(x[start+k]-peak)/total;
+    real log_total=logarithmic ? log(total) : 0;
+    for(index_t k=threadIdx.x;k<width;k+=256) {
+        real shifted=x[start+k]-peak;
+        out[start+k]=logarithmic ? shifted-log_total : exp(shifted)/total;
+    }
 }
 
 extern "C" __global__ void layer_norm_rows(real* out,real* normalized,real* inverse,
@@ -64,7 +68,7 @@ extern "C" __global__ void layer_norm_input_rows(real* out,const real* g,const r
         out[start+k]=inverse[blockIdx.x]*(g[start+k]*w[k]-average-normalized[start+k]*projected);
 }
 
-extern "C" __global__ void softmax_forward(real* out, const real* x, index_t groups, index_t width, index_t inner) {
+extern "C" __global__ void softmax_forward(real* out, const real* x, index_t groups, index_t width, index_t inner, index_t logarithmic) {
     index_t g = (index_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= groups) return;
     index_t base = (g / inner) * width * inner + g % inner;
@@ -72,7 +76,11 @@ extern "C" __global__ void softmax_forward(real* out, const real* x, index_t gro
     for (index_t k = 1; k < width; ++k) if (x[base+k*inner] > peak) peak = x[base+k*inner];
     real total = 0;
     for (index_t k = 0; k < width; ++k) total += exp(x[base+k*inner]-peak);
-    for (index_t k = 0; k < width; ++k) out[base+k*inner] = exp(x[base+k*inner]-peak)/total;
+    real log_total = logarithmic ? log(total) : 0;
+    for (index_t k = 0; k < width; ++k) {
+        real shifted = x[base+k*inner] - peak;
+        out[base+k*inner] = logarithmic ? shifted - log_total : exp(shifted)/total;
+    }
 }
 
 extern "C" __global__ void conv_forward(real* out, const real* x, const real* w, const real* bias,

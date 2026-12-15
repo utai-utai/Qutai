@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterable, Iterator
 import operator
 from functools import lru_cache
 from itertools import product
-from math import atan as scalar_atan, tanh as scalar_tanh, erf, exp as scalar_exp, fsum, hypot, log as scalar_log, pi, prod, sqrt
+from math import atan as scalar_atan, tanh as scalar_tanh, erf, exp as scalar_exp, fsum, hypot, inf, isfinite, log as scalar_log, pi, prod, sqrt
 
 from ..core.shape import broadcast_shape, normalize_axis, reduced_shape, strides, transpose_axes, window_shape
 from ..core.types import Shape
@@ -247,7 +247,7 @@ def argmax(values: Storage, shape: Shape, axis: int | None = None) -> list[int]:
     return result
 
 
-def softmax(values: Storage, shape: Shape, axis: int) -> CPUStorage:
+def softmax(values: Storage, shape: Shape, axis: int, *, logarithmic: bool = False) -> CPUStorage:
     """每组减去最大值后计算 Softmax，避免指数溢出。"""
     result = full(len(values), dtype=getattr(values, "dtype", "float64"))
     for indices in _axis_indices(shape, axis):
@@ -255,8 +255,13 @@ def softmax(values: Storage, shape: Shape, axis: int) -> CPUStorage:
         peak = max(items)
         weights = [scalar_exp(value - peak) for value in items]
         total = fsum(weights)
-        for index, weight in zip(indices, weights, strict=True):
-            result[index] = weight / total
+        if logarithmic:
+            normalizer = scalar_log(total)
+            for index, value in zip(indices, items, strict=True):
+                result[index] = (value - peak) - normalizer
+        else:
+            for index, weight in zip(indices, weights, strict=True):
+                result[index] = weight / total
     return result
 
 
@@ -475,6 +480,29 @@ def square(values: Storage) -> CPUStorage:
 
 def scale(values: Storage, factor: float) -> CPUStorage:
     return unary(values, lambda value: value * factor)
+
+
+def all_valid(values: Storage, condition: str) -> bool:
+    if condition == "binary": return all(x in (0, 1) for x in values)
+    if condition == "positive": return all(isfinite(x) and x > 0 for x in values)
+    if condition == "nonnegative": return all(isfinite(x) and x >= 0 for x in values)
+    if condition == "logits": return all(x < inf for x in values)
+    if condition == "finite": return all(isfinite(x) for x in values)
+    raise ValueError("未知的数值检查条件")
+
+
+def zero_mask(values: Storage) -> CPUStorage:
+    return unary(values, lambda x: float(x == 0))
+
+
+def masked_fill(values: Storage, mask: Storage, value: float) -> CPUStorage:
+    return binary(values, mask, lambda x, flag: value if flag else x)
+
+
+def clip(values: Storage, low: float, high: float, *, gradient: Storage | None = None) -> CPUStorage:
+    if gradient is not None:
+        return binary(values, gradient, lambda x, g: g if low <= x <= high else 0.0)
+    return unary(values, lambda x: min(max(x, low), high))
 
 
 def relu(values: Storage) -> CPUStorage:

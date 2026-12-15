@@ -7,6 +7,7 @@ from typing import Self, overload
 
 from ..backends.device import default_dtype, get_backend, transfer
 from ..backends.storage import Storage
+from ..core.probability import _categorical_samples
 from .gates import Gate
 from .observables import Operator, as_observable, expectation_values
 
@@ -96,7 +97,7 @@ class State:
         if not isinstance(shots, int) or shots < 0: raise ValueError("采样次数必须是非负整数")
         wires = selected_wires(self.qubits, wires)
         probabilities = self.probabilities(wires)
-        samples = Random(seed).choices(range(len(probabilities)), weights=probabilities, k=shots)
+        samples = _categorical_samples(probabilities, Random(seed), shots)
         return [format(index, f"0{len(wires)}b") for index in samples]
 
     def counts(self, shots: int = 1024, *, wires: int | tuple[int, ...] | None = None, seed: int | None = None) -> dict[str, int]:
@@ -107,7 +108,7 @@ class State:
         """测量一次并原地坍缩；未测比特保留与该结果相容的叠加。"""
         wires = selected_wires(self.qubits, wires)
         probabilities = self.probabilities(wires)
-        outcome = Random(seed).choices(range(len(probabilities)), weights=probabilities, k=1)[0]
+        outcome = _categorical_samples(probabilities, Random(seed))[0]
         self.storage = get_backend(self.device).collapse(self.storage, self.qubits, wires, outcome, probabilities[outcome])
         return format(outcome, f"0{len(wires)}b")
 

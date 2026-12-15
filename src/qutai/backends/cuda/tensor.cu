@@ -44,6 +44,27 @@ extern "C" __global__ void unary(const T* a,const T* g,T* out,I n,I op,R factor,
     if(op==11) { R y=tanh(x); out[i]=(R)g[i]*((R)1-y*y); }
     if(op==12) out[i]=(R)g[i]/((R)1+x*x);
     if(op==13) out[i]=x/factor;
+    if(op==14) out[i]=(R)(x==0);
+}
+extern "C" __global__ void check_values(const T* a, unsigned long long* invalid, I n, I mode) {
+    IDX;
+    R x=a[i];
+    bool valid=isfinite(x);
+    if (mode==1) valid=valid && x>0;
+    if (mode==2) valid=valid && x>=0;
+    if (mode==3) valid=valid || x<0;
+    if (mode==4) valid=x==0 || x==1;
+    if (!valid) atomicExch(invalid,1ULL);
+}
+extern "C" __global__ void masked_fill(const T* a, const T* mask, T* out, I n, R value) {
+    IDX;
+    out[i]=(R)mask[i]!=0 ? value : (R)a[i];
+}
+extern "C" __global__ void clip_values(const T* a, const T* gradient, T* out, I n, R low, R high) {
+    IDX;
+    R x=a[i];
+    if (gradient) out[i]=x>=low && x<=high ? (R)gradient[i] : (R)0;
+    else out[i]=x<low ? low : (x>high ? high : x);
 }
 extern "C" __global__ void gather(const char* a,const I* pos,char* out,I n,I bytes) { IDX; for(I j=0;j<bytes;j++) out[i*bytes+j]=a[pos[i]*bytes+j]; }
 extern "C" __global__ void slice_copy(const char* a,char* out,const I* meta,I n,I rank,I offset,I bytes,I reverse) {

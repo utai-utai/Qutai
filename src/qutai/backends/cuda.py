@@ -209,6 +209,31 @@ def tanh_backward(gradient, values): return _unary(values, 11, gradient=gradient
 def atan_backward(gradient, values): return _unary(values, 12, gradient=gradient)
 
 
+def all_valid(values, condition):
+    mode = ("finite", "positive", "nonnegative", "logits", "binary").index(condition)
+    invalid = full(1, dtype="int64")
+    _launch("check_values", values.size, _p(values), _p(invalid), _i(values.size), _i(mode), dtype=values.dtype)
+    return invalid.tolist()[0] == 0
+
+
+def zero_mask(values):
+    return _unary(values, 14)
+
+
+def masked_fill(values, mask, value):
+    result = CUDAStorage(values.size, values.dtype)
+    _launch("masked_fill", values.size, _p(values), _p(mask), _p(result), _i(values.size),
+            _s(value, values.dtype), dtype=values.dtype)
+    return result
+
+
+def clip(values, low, high, *, gradient=None):
+    result = CUDAStorage(values.size, values.dtype)
+    _launch("clip_values", values.size, _p(values), _p(gradient), _p(result), _i(values.size),
+            _s(low, values.dtype), _s(high, values.dtype), dtype=values.dtype)
+    return result
+
+
 def gather(values, positions):
     positions = storage(positions, dtype="int64")
     result = CUDAStorage(positions.size, values.dtype)
@@ -502,14 +527,19 @@ def adamw_step(values, gradient, average, square_average, *, step, learning_rate
 
 # 直接并入 cuda.py；仅调用已有存储和启动工具，无循环导入。
 
-def softmax(values, shape, axis):
-    """每组沿指定轴执行稳定 Softmax。"""
+def softmax(values, shape, axis, *, logarithmic=False):
+    """每组沿指定轴执行稳定 Softmax 或 LogSoftmax。"""
+    if values.dtype == "bfloat16":
+        scores = from_storage(values, dtype="float32")
+        result = softmax(scores, shape, axis, logarithmic=logarithmic)
+        return from_storage(result, dtype=values.dtype)
     axis %= len(shape)
     width, inner = shape[axis], prod(shape[axis + 1:])
     groups = values.size // width
     result = CUDAStorage(values.size, dtype=values.dtype)
     parallel = inner == 1 and width >= 64
-    _launch("softmax_rows" if parallel else "softmax_forward", groups, _p(result), _p(values), _i(groups), _i(width), _i(inner), dtype=values.dtype, source="nn.cu", block=parallel)
+    _launch("softmax_rows" if parallel else "softmax_forward", groups, _p(result), _p(values),
+            _i(groups), _i(width), _i(inner), _i(logarithmic), dtype=values.dtype, source="nn.cu", block=parallel)
     return result
 
 

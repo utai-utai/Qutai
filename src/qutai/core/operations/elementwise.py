@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from functools import partial
+from math import inf, isnan
 
 from ...backends.device import get_backend
 from ...backends.storage import Storage
@@ -85,6 +86,33 @@ def _unary(data: Operand, operation: str, backward: Callable[[Storage, Operand],
     """调用命名的一元后端运算，保留形状。"""
     values = getattr(get_backend(data.storage.device), operation)(data.storage)
     return values, data.shape, partial(backward, tensor=data)
+
+
+def clip(data: Operand, minimum: float | None, maximum: float | None) -> Computation:
+    low = -inf if minimum is None else float(minimum)
+    high = inf if maximum is None else float(maximum)
+    if isnan(low) or isnan(high) or low > high:
+        raise ValueError("截断下界必须小于或等于上界")
+    backend = get_backend(data.storage)
+    values = backend.clip(data.storage, low, high)
+    return values, data.shape, partial(_clip_backward, values=data.storage, low=low, high=high)
+
+
+def _clip_backward(gradient: Storage, values: Storage, low: float, high: float) -> tuple[Storage, ...]:
+    return (get_backend(gradient).clip(values, low, high, gradient=gradient),)
+
+
+def masked_fill(data: Operand, mask: Operand, value: float) -> Computation:
+    backend = get_backend(data.storage, mask.storage)
+    if broadcast_shape(data.shape, mask.shape) != data.shape:
+        raise ValueError("掩码必须可以广播到输入形状")
+    flags = _broadcast_operand(backend, mask, data.shape)
+    values = backend.masked_fill(data.storage, flags, float(value))
+    return values, data.shape, partial(_masked_fill_backward, mask=flags)
+
+
+def _masked_fill_backward(gradient: Storage, mask: Storage) -> tuple[Storage, ...]:
+    return (get_backend(gradient).masked_fill(gradient, mask, 0.0),)
 
 
 def negate(data: Operand) -> Computation:
